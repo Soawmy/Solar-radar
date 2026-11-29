@@ -1,12 +1,23 @@
-"""Phase 0 contracts: unimplemented stages must say so and must never return data."""
+
+"""Tests for unimplemented stages and shared data contracts."""
+
 import pytest
 
 from solar_radar import encounters, horizons, orbits, prediction, simulation
-from solar_radar.models import Encounter, Result, SimulationConfig, Status, Trajectory, columns
+from solar_radar.models import (
+    Encounter,
+    Result,
+    SimulationConfig,
+    StateVector,
+    Status,
+    Trajectory,
+    columns,
+)
 from solar_radar.sources import mpc, nasa
 
 CFG = SimulationConfig()
 J2000 = 2451545.0
+
 STUBS = {
     "mpc.neocp": lambda: mpc.fetch_neocp(),
     "mpc.pccp": lambda: mpc.fetch_pccp(),
@@ -15,8 +26,6 @@ STUBS = {
     "nasa.sbdb": lambda: nasa.fetch_sbdb_elements("99942"),
     "nasa.cad": lambda: nasa.fetch_close_approach_reference("99942"),
     "orbits": lambda: orbits.get_orbit("99942"),
-    "horizons.state": lambda: horizons.get_state_vector("99942", J2000),
-    "horizons.perturbers": lambda: horizons.get_perturber_states(CFG.perturbers, J2000),
     "simulation": lambda: simulation.run_simulation([], [], CFG),
     "encounters": lambda: encounters.find_close_approaches(None, []),
 }
@@ -24,10 +33,12 @@ STUBS = {
 
 @pytest.mark.parametrize("call", STUBS.values(), ids=STUBS.keys())
 def test_unimplemented_stages_return_no_data(call):
-    r = call()
-    assert isinstance(r, Result)
-    assert r.status is Status.NOT_IMPLEMENTED
-    assert r.data is None and not r.ok
+    result = call()
+
+    assert isinstance(result, Result)
+    assert result.status is Status.NOT_IMPLEMENTED
+    assert result.data is None
+    assert not result.ok
 
 
 def test_blank_designation_is_empty_not_error():
@@ -35,19 +46,69 @@ def test_blank_designation_is_empty_not_error():
     assert prediction.predict("", J2000, CFG).status is Status.EMPTY
 
 
-def test_prediction_reports_the_blocking_stage():
-    r = prediction.predict("99942", J2000, CFG)
-    assert r.status is Status.NOT_IMPLEMENTED
-    assert "Blocked at JPL Horizons" in r.message
+def test_prediction_reaches_rebound_when_horizons_succeeds(monkeypatch):
+    state = StateVector(
+        designation="99942",
+        epoch_jd_tdb=J2000,
+        position_au=(1.0, 0.0, 0.0),
+        velocity_au_per_day=(0.0, 0.01, 0.0),
+        frame="test frame",
+        source="test fixture",
+    )
+
+    monkeypatch.setattr(
+        horizons,
+        "get_state_vector",
+        lambda *_: Result(
+            Status.OK,
+            "JPL Horizons",
+            "Test vector",
+            data=state,
+        ),
+    )
+
+    monkeypatch.setattr(
+        horizons,
+        "get_perturber_states",
+        lambda *_: Result(
+            Status.OK,
+            "JPL Horizons",
+            "Test vectors",
+            data=[],
+        ),
+    )
+
+    monkeypatch.setattr(
+        simulation,
+        "run_simulation",
+        lambda *_: Result.not_implemented(
+            "REBOUND N-body",
+            "N-body integration",
+            phase=2,
+        ),
+    )
+
+    result = prediction.predict("99942", J2000, CFG)
+
+    assert result.status is Status.NOT_IMPLEMENTED
+    assert "Blocked at REBOUND N-body" in result.message
 
 
 def test_simulation_config_validation():
     with pytest.raises(ValueError):
         SimulationConfig(integrator="leapfrog-magic")
+
     with pytest.raises(ValueError):
         SimulationConfig(horizon_days=0)
 
 
 def test_schema_columns():
-    assert columns(Encounter) == ["designation", "body", "time_jd_tdb", "distance_au", "relative_speed_km_s"]
+    assert columns(Encounter) == [
+        "designation",
+        "body",
+        "time_jd_tdb",
+        "distance_au",
+        "relative_speed_km_s",
+    ]
+
     assert "positions_au" in columns(Trajectory)
