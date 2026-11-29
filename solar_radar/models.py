@@ -1,0 +1,117 @@
+"""Typed data contracts shared by every module.
+
+Every public function returns a Result envelope, so the UI can show honest
+states (not implemented / empty / ok / error) and never has to invent data.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field, fields
+from datetime import datetime, timezone
+from enum import Enum
+from typing import Generic, Literal, TypeVar
+
+import numpy as np
+
+from solar_radar.config import DEFAULT_PERTURBERS, INTEGRATORS
+
+T = TypeVar("T")
+
+
+class Status(str, Enum):
+    NOT_IMPLEMENTED = "not_implemented"
+    EMPTY = "empty"
+    OK = "ok"
+    ERROR = "error"
+
+
+@dataclass(frozen=True)
+class Result(Generic[T]):
+    status: Status
+    source: str
+    message: str
+    data: T | None = None
+    retrieved_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+
+    @property
+    def ok(self) -> bool:
+        return self.status is Status.OK and self.data is not None
+
+    @classmethod
+    def not_implemented(cls, source: str, feature: str, phase: int) -> Result[T]:
+        return cls(Status.NOT_IMPLEMENTED, source,
+                   f"{feature} is not implemented yet (planned for Phase {phase}).")
+
+    @classmethod
+    def empty(cls, source: str, message: str) -> Result[T]:
+        return cls(Status.EMPTY, source, message)
+
+
+BodyKind = Literal["asteroid", "comet", "unknown"]
+
+
+@dataclass(frozen=True)
+class SmallBody:
+    designation: str
+    kind: BodyKind
+    reported_utc: datetime | None
+    source: str
+
+
+@dataclass(frozen=True)
+class OrbitalElements:
+    """Perihelion-based elements: valid for elliptic, parabolic and hyperbolic orbits."""
+    designation: str
+    epoch_jd_tdb: float
+    q_au: float
+    e: float
+    i_deg: float
+    node_deg: float
+    peri_deg: float
+    tp_jd_tdb: float
+    source: str
+
+
+@dataclass(frozen=True)
+class StateVector:
+    designation: str
+    epoch_jd_tdb: float
+    position_au: tuple[float, float, float]
+    velocity_au_per_day: tuple[float, float, float]
+    frame: str
+    source: str
+
+
+@dataclass(frozen=True)
+class SimulationConfig:
+    integrator: str = "ias15"
+    horizon_days: float = 365.25
+    output_step_days: float = 1.0
+    perturbers: tuple[str, ...] = DEFAULT_PERTURBERS
+
+    def __post_init__(self) -> None:
+        if self.integrator not in INTEGRATORS:
+            raise ValueError(f"Unknown integrator {self.integrator!r}; use one of {INTEGRATORS}")
+        if self.horizon_days <= 0 or self.output_step_days <= 0:
+            raise ValueError("horizon_days and output_step_days must be positive")
+
+
+@dataclass(frozen=True)
+class Trajectory:
+    designation: str
+    times_jd_tdb: np.ndarray  # shape (N,)
+    positions_au: np.ndarray  # shape (N, 3)
+    frame: str
+
+
+@dataclass(frozen=True)
+class Encounter:
+    designation: str
+    body: str
+    time_jd_tdb: float
+    distance_au: float
+    relative_speed_km_s: float
+
+
+def columns(model: type) -> list[str]:
+    """Column names for a dataclass: used to render empty tables with the real schema."""
+    return [f.name for f in fields(model)]
