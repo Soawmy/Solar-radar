@@ -67,3 +67,38 @@ DEFAULT_PERTURBERS = (
     "Sun", "Mercury", "Venus", "Earth", "Moon",
     "Mars", "Jupiter", "Saturn", "Uranus", "Neptune",
 )
+
+
+# JPL DE440 gravitational parameters (GM), in km^3/s^2.
+# Mars through Neptune use planetary-system GM values,
+# matching Horizons system-barycentre IDs 4, 5, 6, 7 and 8.
+
+GM_KM3_S2 = {
+    "Sun": 132712440041.279419,
+    "Mercury": 22031.868551,
+    "Venus": 324858.592000,
+    "Earth": 398600.435507,
+    "Moon": 4902.800118,
+    "Mars": 42828.375816,
+    "Jupiter": 126712764.100000,
+    "Saturn": 37940584.841800,
+    "Uranus": 5794556.400000,
+    "Neptune": 6836527.100580,
+}
+
+# Exact IAU astronomical unit and seconds per day.
+AU_KM = 149597870.700
+SECONDS_PER_DAY = 86400.0
+
+# Convert km^3/s^2 into AU^3/day^2.
+GM_CONVERSION_FACTOR = SECONDS_PER_DAY**2 / AU_KM**3
+
+# Solar gravitational parameter in REBOUND's numerical units.
+GM_SUN_AU3_DAY2 = GM_KM3_S2["Sun"] * GM_CONVERSION_FACTOR
+
+# Each body's mass expressed as a ratio to the Sun's mass.
+# These ratios are used with GM_SUN_AU3_DAY2 as REBOUND's G.
+REBOUND_MASSES_MSUN = {
+    name: gm / GM_KM3_S2["Sun"]
+    for name, gm in GM_KM3_S2.items()
+}
