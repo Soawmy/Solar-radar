@@ -152,11 +152,11 @@ def get_perturber_states(
         "venus": ("Venus", "299"),
         "earth": ("Earth", "399"),
         "moon": ("Moon", "301"),
-        "mars": ("Mars", "499"),
-        "jupiter": ("Jupiter", "599"),
-        "saturn": ("Saturn", "699"),
-        "uranus": ("Uranus", "799"),
-        "neptune": ("Neptune", "899"),
+        "mars": ("Mars", "4"),
+        "jupiter": ("Jupiter", "5"),
+        "saturn": ("Saturn", "6"),
+        "uranus": ("Uranus", "7"),
+        "neptune": ("Neptune", "8"),
     }
 
     try:
