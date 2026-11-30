@@ -100,6 +100,7 @@ class Trajectory:
     designation: str
     times_jd_tdb: np.ndarray  # shape (N,)
     positions_au: np.ndarray  # shape (N, 3)
+    velocities_au_per_day: np.ndarray  # shape (N, 3)
     frame: str
 
 

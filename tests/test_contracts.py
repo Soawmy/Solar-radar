@@ -26,7 +26,6 @@ STUBS = {
     "nasa.sbdb": lambda: nasa.fetch_sbdb_elements("99942"),
     "nasa.cad": lambda: nasa.fetch_close_approach_reference("99942"),
     "orbits": lambda: orbits.get_orbit("99942"),
-    "simulation": lambda: simulation.run_simulation([], [], CFG),
     "encounters": lambda: encounters.find_close_approaches(None, []),
 }
 
@@ -44,6 +43,13 @@ def test_unimplemented_stages_return_no_data(call):
 def test_blank_designation_is_empty_not_error():
     assert orbits.get_orbit("  ").status is Status.EMPTY
     assert prediction.predict("", J2000, CFG).status is Status.EMPTY
+
+def test_simulation_without_targets_returns_empty():
+    result = simulation.run_simulation([], [], CFG)
+
+    assert result.status is Status.EMPTY
+    assert result.data is None
+    assert not result.ok
 
 
 def test_prediction_reaches_rebound_when_horizons_succeeds(monkeypatch):

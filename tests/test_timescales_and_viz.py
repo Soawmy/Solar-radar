@@ -25,6 +25,12 @@ def test_empty_figure_has_no_traces():
 
 def test_figure_plots_exactly_what_it_is_given():
     # Geometric test fixture for the plotting function only; never shown in the app.
-    t = Trajectory("fixture", np.array([0.0, 1.0]), np.array([[0, 0, 0], [1, 1, 1]], float), "test")
+    t = Trajectory(
+        designation="fixture",
+        times_jd_tdb=np.array([0.0, 1.0]),
+        positions_au=np.array([[0, 0, 0], [1, 1, 1]], dtype=float),
+        velocities_au_per_day=np.array([[0, 1, 0], [0, 1, 0]], dtype=float),
+        frame="test",
+)
     fig = trajectory_figure([t])
     assert len(fig.data) == 1 and list(fig.data[0].x) == [0.0, 1.0]
