@@ -16,6 +16,7 @@ from solar_radar.config import (
 from solar_radar.models import (
     Result,
     SimulationConfig,
+    SimulationOutput,
     StateVector,
     Status,
     Trajectory,
@@ -31,7 +32,7 @@ MAX_OUTPUT_SAMPLES = 250_000
 EPOCH_TOLERANCE_DAYS = 1e-8
 
 
-def _error(message: str) -> Result[list[Trajectory]]:
+def _error(message: str) -> Result[SimulationOutput]:
     return Result(Status.ERROR, SOURCE, message)
 
 
@@ -78,7 +79,7 @@ def run_simulation(
     perturbers: list[StateVector],
     bodies: list[StateVector],
     config: SimulationConfig,
-) -> Result[list[Trajectory]]:
+) -> Result[SimulationOutput]:
     if not bodies:
         return Result.empty(SOURCE, "No target bodies supplied.")
 
@@ -261,31 +262,54 @@ def run_simulation(
         sim.N_active = number_of_perturbers
 
         # Preserve the Solar System barycentric coordinate origin.
+        # Massive perturbers occupy indices 0 to N-1.
+        perturber_indices = {
+            name: index
+            for index, name in enumerate(ordered_names)
+        }
+
+        # Massless targets are added after all massive perturbers.
         target_indices = {
             designation: number_of_perturbers + index
             for index, (designation, _, _) in enumerate(target_data)
         }
 
-        # Store both position and velocity at every output epoch.
-        recorded_positions = {
-            designation: []
-            for designation, _, _ in target_data
+        # Record positions and velocities for every massive perturber.
+        recorded_perturber_positions = {
+            name: [] for name in ordered_names
+        }
+        recorded_perturber_velocities = {
+            name: [] for name in ordered_names
         }
 
-        recorded_velocities = {
-            designation: []
-            for designation, _, _ in target_data
+        # Record positions and velocities for every target.
+        recorded_target_positions = {
+            designation: [] for designation, _, _ in target_data
+        }
+        recorded_target_velocities = {
+            designation: [] for designation, _, _ in target_data
         }
 
         def record_state():
+            # Record massive Solar System bodies.
+            for name, particle_index in perturber_indices.items():
+                particle = sim.particles[particle_index]
+
+                recorded_perturber_positions[name].append(
+                    (particle.x, particle.y, particle.z)
+                )
+                recorded_perturber_velocities[name].append(
+                    (particle.vx, particle.vy, particle.vz)
+                )
+
+            # Record massless asteroids and comets.
             for designation, particle_index in target_indices.items():
                 particle = sim.particles[particle_index]
 
-                recorded_positions[designation].append(
+                recorded_target_positions[designation].append(
                     (particle.x, particle.y, particle.z)
                 )
-
-                recorded_velocities[designation].append(
+                recorded_target_velocities[designation].append(
                     (particle.vx, particle.vy, particle.vz)
                 )
 
@@ -300,34 +324,59 @@ def run_simulation(
         # Convert results into the existing Trajectory data model.
         output_times = epoch + np.asarray(offsets, dtype=float)
 
-        trajectories = []
+        perturber_trajectories = []
 
-        for designation, _, _ in target_data:
-            trajectories.append(
+        for name in ordered_names:
+            perturber_trajectories.append(
                 Trajectory(
-                    designation=designation,
+                    designation=name,
                     times_jd_tdb=output_times.copy(),
                     positions_au=np.asarray(
-                        recorded_positions[designation],
+                        recorded_perturber_positions[name],
                         dtype=float,
                     ),
                     velocities_au_per_day=np.asarray(
-                        recorded_velocities[designation],
+                        recorded_perturber_velocities[name],
                         dtype=float,
                     ),
                     frame=FRAME,
                 )
             )
 
+        target_trajectories = []
+
+        for designation, _, _ in target_data:
+            target_trajectories.append(
+                Trajectory(
+                    designation=designation,
+                    times_jd_tdb=output_times.copy(),
+                    positions_au=np.asarray(
+                        recorded_target_positions[designation],
+                        dtype=float,
+                    ),
+                    velocities_au_per_day=np.asarray(
+                        recorded_target_velocities[designation],
+                        dtype=float,
+                    ),
+                    frame=FRAME,
+                )
+            )
+
+        output = SimulationOutput(
+            target_trajectories=target_trajectories,
+            perturber_trajectories=perturber_trajectories,
+        )
+
         return Result(
             Status.OK,
             SOURCE,
             (
-                f"Integrated {len(trajectories)} massless target body/bodies "
+                f"Integrated {len(perturber_trajectories)} massive perturbers "
+                f"and {len(target_trajectories)} massless target bodies "
                 f"for {horizon:g} days using IAS15. "
                 f"Recorded {len(offsets)} output epochs."
             ),
-            data=trajectories,
+            data=output,
         )
 
     except Exception as exc:

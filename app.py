@@ -103,16 +103,53 @@ with tabs[2]:
 
 with tabs[3]:
     st.subheader("Close approaches")
+
     if prediction_result is None or not prediction_result.ok:
-        show(Result.empty(encounters.SOURCE, "No trajectory available: run a prediction first."), Encounter)
+        show(
+            Result.empty(
+                encounters.SOURCE,
+                "No trajectory available: run a prediction first.",
+            ),
+            Encounter,
+        )
     else:
-        show(encounters.find_close_approaches(prediction_result.data, []), Encounter)
+        output = prediction_result.data
+
+        if not output.target_trajectories:
+            show(
+                Result.empty(
+                    encounters.SOURCE,
+                    "No target trajectory available.",
+                ),
+                Encounter,
+            )
+        else:
+            show(
+                encounters.find_close_approaches(
+                    output.target_trajectories[0],
+                    output.perturber_trajectories,
+                ),
+                Encounter,
+            )
+
     st.markdown("**Reference for validation (JPL CAD)**")
     show(nasa.fetch_close_approach_reference(designation), Encounter)
 
 with tabs[4]:
-    trajectories = [prediction_result.data] if prediction_result and prediction_result.ok else []
-    st.plotly_chart(visualization.trajectory_figure(trajectories), width="stretch")
+    if prediction_result and prediction_result.ok:
+        output = prediction_result.data
+
+        trajectories = (
+            output.perturber_trajectories
+            + output.target_trajectories
+        )
+    else:
+        trajectories = []
+
+    st.plotly_chart(
+        visualization.trajectory_figure(trajectories),
+        width="stretch",
+    )
 
 with tabs[5]:
     st.subheader("Environment")

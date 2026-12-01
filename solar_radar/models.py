@@ -103,6 +103,11 @@ class Trajectory:
     velocities_au_per_day: np.ndarray  # shape (N, 3)
     frame: str
 
+@dataclass(frozen=True)
+class SimulationOutput:
+    target_trajectories: list[Trajectory]
+    perturber_trajectories: list[Trajectory]
+
 
 @dataclass(frozen=True)
 class Encounter:

@@ -49,7 +49,17 @@ def test_simulation_records_positions_and_velocities():
 
     assert result.status is Status.OK, result.message
 
-    trajectory = result.data[0]
+    trajectory = result.data.target_trajectories[0]
+    assert len(result.data.target_trajectories) == 1
+    assert len(result.data.perturber_trajectories) == 1
+
+    sun_trajectory = result.data.perturber_trajectories[0]
+
+    assert sun_trajectory.designation == "Sun"
+    assert sun_trajectory.positions_au.shape == (3, 3)
+    assert sun_trajectory.velocities_au_per_day.shape == (3, 3)
+    assert np.isfinite(sun_trajectory.positions_au).all()
+    assert np.isfinite(sun_trajectory.velocities_au_per_day).all()
 
     assert trajectory.designation == "Test asteroid"
     assert trajectory.times_jd_tdb.shape == (3,)

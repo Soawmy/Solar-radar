@@ -26,7 +26,6 @@ STUBS = {
     "nasa.sbdb": lambda: nasa.fetch_sbdb_elements("99942"),
     "nasa.cad": lambda: nasa.fetch_close_approach_reference("99942"),
     "orbits": lambda: orbits.get_orbit("99942"),
-    "encounters": lambda: encounters.find_close_approaches(None, []),
 }
 
 
