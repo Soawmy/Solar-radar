@@ -1,17 +1,18 @@
-
 """Tests for the REBOUND N-body simulation engine."""
 
 import math
 
 import numpy as np
 
+from solar_radar import simulation as simulation_module
 from solar_radar.config import FRAME, GM_SUN_AU3_DAY2
 from solar_radar.models import SimulationConfig, StateVector, Status
 from solar_radar.simulation import run_simulation
 
 
-def test_simulation_records_positions_and_velocities():
+def test_simulation_records_positions_and_velocities(monkeypatch):
     epoch = 2451545.0
+    epsilon = 1e-11
 
     sun = StateVector(
         designation="Sun",
@@ -43,13 +44,33 @@ def test_simulation_records_positions_and_velocities():
         horizon_days=2.0,
         output_step_days=1.0,
         perturbers=("Sun",),
+        ias15_epsilon=epsilon,
+    )
+
+    original_factory = simulation_module.rebound.Simulation
+    created_simulations = []
+
+    def tracking_factory():
+        sim = original_factory()
+        created_simulations.append(sim)
+        return sim
+
+    monkeypatch.setattr(
+        simulation_module.rebound,
+        "Simulation",
+        tracking_factory,
     )
 
     result = run_simulation([sun], [asteroid], config)
 
     assert result.status is Status.OK, result.message
 
+    # Verify the configured accuracy reached the actual REBOUND simulation.
+    assert len(created_simulations) == 1
+    assert created_simulations[0].integrator.epsilon == epsilon
+
     trajectory = result.data.target_trajectories[0]
+
     assert len(result.data.target_trajectories) == 1
     assert len(result.data.perturber_trajectories) == 1
 
@@ -66,7 +87,6 @@ def test_simulation_records_positions_and_velocities():
     assert trajectory.positions_au.shape == (3, 3)
     assert trajectory.velocities_au_per_day.shape == (3, 3)
 
-    # Initial state must match the supplied state vector.
     np.testing.assert_allclose(
         trajectory.positions_au[0],
         initial_position,
@@ -79,11 +99,9 @@ def test_simulation_records_positions_and_velocities():
         atol=1e-14,
     )
 
-    # Every recorded position and velocity must be finite.
     assert np.isfinite(trajectory.positions_au).all()
     assert np.isfinite(trajectory.velocities_au_per_day).all()
 
-    # The asteroid must actually move during integration.
     assert not np.allclose(
         trajectory.positions_au[-1],
         initial_position,

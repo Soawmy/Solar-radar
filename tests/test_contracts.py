@@ -117,3 +117,21 @@ def test_schema_columns():
     ]
 
     assert "positions_au" in columns(Trajectory)
+
+def test_simulation_config_ias15_epsilon_validation():
+    assert CFG.ias15_epsilon == pytest.approx(1e-9)
+
+    config = SimulationConfig(ias15_epsilon=1e-11)
+    assert config.ias15_epsilon == pytest.approx(1e-11)
+
+    invalid_values = (
+        0.0,
+        -1.0,
+        float("inf"),
+        float("-inf"),
+        float("nan"),
+    )
+
+    for epsilon in invalid_values:
+        with pytest.raises(ValueError):
+            SimulationConfig(ias15_epsilon=epsilon)

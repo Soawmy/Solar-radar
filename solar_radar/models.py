@@ -5,6 +5,8 @@ states (not implemented / empty / ok / error) and never has to invent data.
 """
 from __future__ import annotations
 
+import math
+
 from dataclasses import dataclass, field, fields
 from datetime import datetime, timezone
 from enum import Enum
@@ -38,8 +40,11 @@ class Result(Generic[T]):
 
     @classmethod
     def not_implemented(cls, source: str, feature: str, phase: int) -> Result[T]:
-        return cls(Status.NOT_IMPLEMENTED, source,
-                   f"{feature} is not implemented yet (planned for Phase {phase}).")
+        return cls(
+            Status.NOT_IMPLEMENTED,
+            source,
+            f"{feature} is not implemented yet (planned for Phase {phase}).",
+        )
 
     @classmethod
     def empty(cls, source: str, message: str) -> Result[T]:
@@ -87,12 +92,19 @@ class SimulationConfig:
     horizon_days: float = 365.25
     output_step_days: float = 1.0
     perturbers: tuple[str, ...] = DEFAULT_PERTURBERS
+    ias15_epsilon: float = 1e-9
 
     def __post_init__(self) -> None:
         if self.integrator not in INTEGRATORS:
-            raise ValueError(f"Unknown integrator {self.integrator!r}; use one of {INTEGRATORS}")
+            raise ValueError(
+                f"Unknown integrator {self.integrator!r}; use one of {INTEGRATORS}"
+            )
+
         if self.horizon_days <= 0 or self.output_step_days <= 0:
             raise ValueError("horizon_days and output_step_days must be positive")
+
+        if not math.isfinite(self.ias15_epsilon) or self.ias15_epsilon <= 0:
+            raise ValueError("ias15_epsilon must be a positive finite number")
 
 
 @dataclass(frozen=True)
@@ -103,7 +115,8 @@ class Trajectory:
     velocities_au_per_day: np.ndarray  # shape (N, 3)
     frame: str
 
-@dataclass(frozen=True)
+
+@dataclass
 class SimulationOutput:
     target_trajectories: list[Trajectory]
     perturber_trajectories: list[Trajectory]

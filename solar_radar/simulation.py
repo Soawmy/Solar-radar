@@ -227,6 +227,7 @@ def run_simulation(
         sim.G = GM_SUN_AU3_DAY2
 
         sim.integrator = "ias15"
+        sim.integrator.epsilon = config.ias15_epsilon
 
         # Add the massive Solar System bodies.
         for name in ordered_names:
