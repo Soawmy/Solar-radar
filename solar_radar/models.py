@@ -169,3 +169,27 @@ class Encounter:
 def columns(model: type) -> list[str]:
     """Column names for a dataclass: used to render empty tables with the real schema."""
     return [f.name for f in fields(model)]
+
+@dataclass(frozen=True)
+class OrbitalCovariance:
+    """JPL SBDB covariance at its explicitly reported TDB epoch."""
+
+    designation: str
+    epoch_jd_tdb: float
+    labels: tuple[str, ...]
+    matrix: np.ndarray
+    orbit_epoch_jd_tdb: float | None = None
+    elements_epoch_jd_tdb: float | None = None
+    elements: tuple[tuple[str, float, str], ...] = ()
+    model_parameters: tuple[
+        tuple[str, float | None, float | None, str | None, str | None], ...
+    ] = ()
+    solution_date: str | None = None
+    planetary_ephemeris: str | None = None
+    small_body_ephemeris: str | None = None
+    first_observation: str | None = None
+    last_observation: str | None = None
+    data_arc_days: float | None = None
+    observation_count: int | None = None
+    orbit_id: str | None = None
+    source: str = "JPL SBDB"
