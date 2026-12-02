@@ -9,11 +9,23 @@ from __future__ import annotations
 from dataclasses import asdict
 from datetime import datetime, time, timezone
 from importlib import metadata
+from pathlib import Path
+import tempfile
 
 import pandas as pd
 import streamlit as st
 
-from solar_radar import PHASE, __version__, encounters, horizons, orbits, prediction, visualization
+from solar_radar import (
+    PHASE,
+    __version__,
+    backtest_exports,
+    backtesting,
+    encounters,
+    horizons,
+    orbits,
+    prediction,
+    visualization,
+)
 from solar_radar.config import ENDPOINTS, FRAME, INTEGRATORS, TIME_SCALE, UNITS
 from solar_radar.models import (Encounter, OrbitalElements, Result, SimulationConfig,
                                 SmallBody, StateVector, Status, columns)
@@ -52,6 +64,18 @@ def installed(pkg: str) -> str:
         return "MISSING"
 
 
+def export_download_bytes(report, exporter, suffix: str) -> bytes:
+    """Create an export temporarily and return its contents for download."""
+    with tempfile.TemporaryDirectory(prefix="solar-radar-export-") as directory:
+        destination = Path(directory) / f"backtest.{suffix}"
+        result = exporter(report, destination)
+
+        if not result.ok or result.data is None:
+            raise RuntimeError(result.message)
+
+        return destination.read_bytes()
+
+
 # ---------------- Sidebar: inputs ----------------
 with st.sidebar:
     st.header("Target")
@@ -77,7 +101,7 @@ prediction_result: Result | None = st.session_state.get("prediction")
 st.title("🛰️ Solar Radar")
 st.caption(f"v{__version__} · {PHASE} · units {UNITS} · {FRAME} · {TIME_SCALE}")
 
-tabs = st.tabs(["New objects", "Orbit & state", "Simulation", "Encounters", "3D view", "System"])
+tabs = st.tabs(["New objects", "Orbit & state", "Simulation", "Encounters", "3D view", "Backtesting", "System"])
 
 with tabs[0]:
     st.subheader("Newly reported objects")
@@ -152,6 +176,244 @@ with tabs[4]:
     )
 
 with tabs[5]:
+    st.subheader("Historical backtesting")
+    st.caption(
+        "Compare an independently propagated asteroid trajectory "
+        "against JPL Horizons reference states."
+    )
+
+    backtest_today = datetime.now(timezone.utc).date()
+    default_backtest_date = min(epoch_date, backtest_today)
+
+    left, right = st.columns(2)
+
+    with left:
+        backtest_designation = st.text_input(
+            "Asteroid designation",
+            value=designation,
+            key="backtest_designation",
+        )
+
+        backtest_start_date = st.date_input(
+            "Starting date (UTC, 00:00)",
+            value=default_backtest_date,
+            max_value=backtest_today,
+            key="backtest_start_date",
+        )
+
+        backtest_horizon = st.number_input(
+            "Prediction horizon [days]",
+            min_value=1.0,
+            max_value=36525.0,
+            value=30.0,
+            step=1.0,
+            key="backtest_horizon",
+        )
+
+    with right:
+        backtest_output_step = st.number_input(
+            "Simulation output interval [days]",
+            min_value=0.01,
+            max_value=365.0,
+            value=0.25,
+            step=0.25,
+            key="backtest_output_step",
+        )
+
+        backtest_checkpoint_interval = st.number_input(
+            "JPL comparison interval [days]",
+            min_value=0.25,
+            max_value=36525.0,
+            value=5.0,
+            step=1.0,
+            key="backtest_checkpoint_interval",
+        )
+
+        st.selectbox(
+            "Integrator",
+            options=["ias15"],
+            index=0,
+            key="backtest_integrator",
+        )
+
+    st.caption(
+        "IAS15 is currently the implemented integrator. "
+        "Each comparison checkpoint makes one additional JPL Horizons request."
+    )
+
+    checkpoint_days = []
+    next_day = float(backtest_checkpoint_interval)
+
+    while next_day < float(backtest_horizon) - 1e-9:
+        checkpoint_days.append(round(next_day, 10))
+        next_day += float(backtest_checkpoint_interval)
+
+    if (
+        not checkpoint_days
+        or abs(checkpoint_days[-1] - float(backtest_horizon)) > 1e-9
+    ):
+        checkpoint_days.append(float(backtest_horizon))
+
+    current_backtest_signature = (
+        backtest_designation.strip(),
+        backtest_start_date.isoformat(),
+        float(backtest_horizon),
+        float(backtest_output_step),
+        tuple(checkpoint_days),
+        "ias15",
+    )
+
+    if st.button(
+        "Run historical backtest",
+        type="primary",
+        key="run_historical_backtest",
+    ):
+        if not backtest_designation.strip():
+            backtest_result = Result(
+                Status.ERROR,
+                "Historical backtesting",
+                "Enter an asteroid designation first.",
+            )
+        else:
+            backtest_epoch = utc_to_jd_tdb(
+                datetime.combine(
+                    backtest_start_date,
+                    time(0),
+                    tzinfo=timezone.utc,
+                )
+            )
+
+            backtest_config = SimulationConfig(
+                integrator="ias15",
+                horizon_days=float(backtest_horizon),
+                output_step_days=float(backtest_output_step),
+            )
+
+            with st.spinner(
+                "Running gravitational simulation and retrieving JPL references..."
+            ):
+                backtest_result = backtesting.run_backtest(
+                    designation=backtest_designation.strip(),
+                    start_epoch_jd_tdb=backtest_epoch,
+                    config=backtest_config,
+                    checkpoint_days=checkpoint_days,
+                )
+
+        st.session_state["backtest_result"] = backtest_result
+        st.session_state["backtest_signature"] = current_backtest_signature
+
+    stored_backtest = st.session_state.get("backtest_result")
+
+    if stored_backtest is None:
+        st.info("Configure an experiment and select Run historical backtest.")
+    elif st.session_state.get("backtest_signature") != current_backtest_signature:
+        st.info("The experiment settings have changed. Run the backtest again.")
+    elif not stored_backtest.ok:
+        show(stored_backtest)
+    else:
+        report = stored_backtest.data
+        show(stored_backtest)
+
+        st.subheader("Error summary")
+
+        metrics = st.columns(4)
+        metrics[0].metric(
+            "Average position error",
+            f"{report.average_position_error_km:.3f} km",
+        )
+        metrics[1].metric(
+            "Maximum position error",
+            f"{report.maximum_position_error_km:.3f} km",
+        )
+        metrics[2].metric(
+            "Average velocity error",
+            f"{report.average_velocity_error_km_s * 1_000_000:.3f} mm/s",
+        )
+        metrics[3].metric(
+            "Maximum velocity error",
+            f"{report.maximum_velocity_error_km_s * 1_000_000:.3f} mm/s",
+        )
+
+        comparison_frame = pd.DataFrame([
+            {
+                "Day after start": point.day_after_start,
+                "Position error (km)": point.position_error_km,
+                "Velocity error (mm/s)": (
+                    point.velocity_error_km_s * 1_000_000
+                ),
+            }
+            for point in report.points
+        ])
+
+        st.subheader("Position error over time")
+        st.line_chart(
+            comparison_frame,
+            x="Day after start",
+            y="Position error (km)",
+            width="stretch",
+        )
+
+        st.subheader("Velocity error over time")
+        st.line_chart(
+            comparison_frame,
+            x="Day after start",
+            y="Velocity error (mm/s)",
+            width="stretch",
+        )
+
+        st.subheader("Comparison data")
+        st.dataframe(
+            comparison_frame,
+            hide_index=True,
+            width="stretch",
+        )
+
+        safe_designation = "".join(
+            character
+            if character.isalnum() or character in "-_"
+            else "_"
+            for character in report.designation
+        )
+
+        filename = (
+            f"{safe_designation}_"
+            f"{backtest_start_date.isoformat()}_"
+            f"{backtest_horizon:g}d"
+        )
+
+        try:
+            csv_bytes = export_download_bytes(
+                report,
+                backtest_exports.export_csv,
+                "csv",
+            )
+            json_bytes = export_download_bytes(
+                report,
+                backtest_exports.export_json,
+                "json",
+            )
+
+            download_columns = st.columns(2)
+
+            download_columns[0].download_button(
+                "Download CSV",
+                data=csv_bytes,
+                file_name=f"{filename}.csv",
+                mime="text/csv",
+            )
+
+            download_columns[1].download_button(
+                "Download JSON",
+                data=json_bytes,
+                file_name=f"{filename}.json",
+                mime="application/json",
+            )
+
+        except (OSError, RuntimeError, ValueError) as exc:
+            st.error(f"Could not prepare report downloads: {exc}")
+
+
+with tabs[6]:
     st.subheader("Environment")
     st.dataframe(pd.DataFrame({"library": LIBRARIES, "version": [installed(p) for p in LIBRARIES]}),
                  hide_index=True, width="stretch")
