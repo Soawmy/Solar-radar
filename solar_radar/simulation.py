@@ -12,6 +12,7 @@ from solar_radar.config import (
     GM_SUN_AU3_DAY2,
     REBOUND_MASSES_MSUN,
     UNITS,
+    SPEED_OF_LIGHT_AU_PER_DAY,
 )
 from solar_radar.models import (
     Result,
@@ -261,6 +262,22 @@ def run_simulation(
         # Test particles feel the massive bodies but do not perturb them
         # or interact gravitationally with one another.
         sim.N_active = number_of_perturbers
+
+        # Keep REBOUNDx alive throughout the integration.
+        relativity_extras = None
+        if config.physics_model == "gr_full":
+            try:
+                import reboundx
+                relativity_extras = reboundx.Extras(sim)
+                gr_force = relativity_extras.load_force("gr_full")
+                gr_force.params["c"] = SPEED_OF_LIGHT_AU_PER_DAY
+                relativity_extras.add_force(gr_force)
+            except Exception as exc:
+                return _error(
+                    "Could not initialize REBOUNDx gr_full: "
+                    f"{type(exc).__name__}: {exc}. "
+                    "Check REBOUNDx installation and library path."
+                )
 
         # Preserve the Solar System barycentric coordinate origin.
         # Massive perturbers occupy indices 0 to N-1.

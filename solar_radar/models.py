@@ -14,7 +14,11 @@ from typing import Generic, Literal, TypeVar
 
 import numpy as np
 
-from solar_radar.config import DEFAULT_PERTURBERS, INTEGRATORS
+from solar_radar.config import (
+    DEFAULT_PERTURBERS,
+    INTEGRATORS,
+    PHYSICS_MODELS,
+)
 
 T = TypeVar("T")
 
@@ -93,6 +97,7 @@ class SimulationConfig:
     output_step_days: float = 1.0
     perturbers: tuple[str, ...] = DEFAULT_PERTURBERS
     ias15_epsilon: float = 1e-9
+    physics_model: str = "newtonian"
 
     def __post_init__(self) -> None:
         if self.integrator not in INTEGRATORS:
@@ -105,6 +110,11 @@ class SimulationConfig:
 
         if not math.isfinite(self.ias15_epsilon) or self.ias15_epsilon <= 0:
             raise ValueError("ias15_epsilon must be a positive finite number")
+        if self.physics_model not in PHYSICS_MODELS:
+            raise ValueError(
+                f"Unknown physics model {self.physics_model!r}; "
+                f"use one of {PHYSICS_MODELS}"
+            )
 
 
 @dataclass(frozen=True)

@@ -135,3 +135,11 @@ def test_simulation_config_ias15_epsilon_validation():
     for epsilon in invalid_values:
         with pytest.raises(ValueError):
             SimulationConfig(ias15_epsilon=epsilon)
+
+
+def test_simulation_config_physics_model_validation():
+    assert CFG.physics_model == "newtonian"
+    assert SimulationConfig(physics_model="gr_full").physics_model == "gr_full"
+
+    with pytest.raises(ValueError):
+        SimulationConfig(physics_model="unknown")

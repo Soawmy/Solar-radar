@@ -42,8 +42,9 @@ def test_json_export_creates_valid_report(tmp_path):
 
     data = json.loads(destination.read_text(encoding="utf-8"))
 
-    assert data["schema_version"] == 2
+    assert data["schema_version"] == 3
     assert data["experiment"]["designation"] == "99942"
+    assert data["experiment"]["physics_model"] == "newtonian"
     assert data["summary"]["comparison_count"] == 1
     assert data["summary"]["maximum_position_error_km"] == 1.5
     assert len(data["comparisons"]) == 1
@@ -63,6 +64,7 @@ def test_csv_export_creates_valid_rows(tmp_path):
 
     assert len(rows) == 1
     assert rows[0]["designation"] == "99942"
+    assert rows[0]["physics_model"] == "newtonian"
     assert float(rows[0]["position_error_km"]) == 1.5
     assert float(rows[0]["day_after_start"]) == 5.0
 

@@ -89,7 +89,7 @@ def export_json(
         return Result(Status.ERROR, SOURCE, path_error)
 
     payload = {
-        "schema_version": 2,
+        "schema_version": 3,
         "experiment": {
             "designation": report.designation,
             "start_epoch_jd_tdb": report.start_epoch_jd_tdb,
@@ -97,6 +97,7 @@ def export_json(
             "output_step_days": report.output_step_days,
             "integrator": report.integrator,
             "ias15_epsilon": report.ias15_epsilon,
+            "physics_model": report.physics_model,
             "perturbers": list(report.perturbers),
         },
         "summary": {
@@ -201,6 +202,7 @@ def export_csv(
             "output_step_days": report.output_step_days,
             "integrator": report.integrator,
             "ias15_epsilon": report.ias15_epsilon,
+            "physics_model": report.physics_model,
             "perturbers": ";".join(report.perturbers),
             "day_after_start": point.day_after_start,
             "epoch_jd_tdb": point.epoch_jd_tdb,

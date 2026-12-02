@@ -63,6 +63,7 @@ FRAME = "Solar System Barycentric, ecliptic J2000"
 TIME_SCALE = "TDB"
 
 INTEGRATORS = ("ias15", "trace", "mercurius", "whfast")  # verified on REBOUND 5.2.3
+PHYSICS_MODELS = ("newtonian", "gr_full")
 DEFAULT_PERTURBERS = (
     "Sun", "Mercury", "Venus", "Earth", "Moon",
     "Mars", "Jupiter", "Saturn", "Uranus", "Neptune",
@@ -89,6 +90,10 @@ GM_KM3_S2 = {
 # Exact IAU astronomical unit and seconds per day.
 AU_KM = 149597870.700
 SECONDS_PER_DAY = 86400.0
+SPEED_OF_LIGHT_KM_S = 299792.458
+SPEED_OF_LIGHT_AU_PER_DAY = (
+    SPEED_OF_LIGHT_KM_S * SECONDS_PER_DAY / AU_KM
+)
 
 # Convert km^3/s^2 into AU^3/day^2.
 GM_CONVERSION_FACTOR = SECONDS_PER_DAY**2 / AU_KM**3

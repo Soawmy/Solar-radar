@@ -236,9 +236,20 @@ with tabs[5]:
             key="backtest_integrator",
         )
 
+        backtest_physics_model = st.selectbox(
+            "Physics model",
+            options=["newtonian", "gr_full"],
+            format_func=lambda value: {
+                "newtonian": "Newtonian gravity",
+                "gr_full": "Newtonian + General Relativity",
+            }[value],
+            key="backtest_physics_model",
+        )
+
     st.caption(
-        "IAS15 is currently the implemented integrator. "
-        "Each comparison checkpoint makes one additional JPL Horizons request."
+        "IAS15 is the implemented integrator. Select Newtonian gravity "
+        "or Newtonian gravity with REBOUNDx first-order relativistic corrections. "
+        "GR mode requires REBOUNDx."
     )
 
     checkpoint_days = []
@@ -261,6 +272,7 @@ with tabs[5]:
         float(backtest_output_step),
         tuple(checkpoint_days),
         "ias15",
+        backtest_physics_model,
     )
 
     if st.button(
@@ -287,6 +299,7 @@ with tabs[5]:
                 integrator="ias15",
                 horizon_days=float(backtest_horizon),
                 output_step_days=float(backtest_output_step),
+                physics_model=backtest_physics_model,
             )
 
             with st.spinner(
@@ -313,6 +326,7 @@ with tabs[5]:
     else:
         report = stored_backtest.data
         show(stored_backtest)
+        st.caption(f"Physics model: {report.physics_model}")
 
         st.subheader("Error summary")
 

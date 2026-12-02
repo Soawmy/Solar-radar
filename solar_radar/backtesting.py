@@ -71,6 +71,7 @@ class BacktestReport:
     points: tuple[BacktestPoint, ...]
     ias15_epsilon: float = 1e-9
     perturber_points: tuple[PerturberBacktestPoint, ...] = ()
+    physics_model: str = "newtonian"
 
     @property
     def average_position_error_km(self) -> float:
@@ -624,6 +625,7 @@ def run_backtest(
         points=tuple(comparison_points),
         ias15_epsilon=float(config.ias15_epsilon),
         perturber_points=tuple(perturber_comparison_points),
+        physics_model=config.physics_model,
     )
 
     return Result(

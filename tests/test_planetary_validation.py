@@ -250,7 +250,7 @@ def test_planetary_comparisons_are_in_json_and_csv_exports(tmp_path):
 
     payload = json.loads(json_path.read_text(encoding="utf-8"))
 
-    assert payload["schema_version"] == 2
+    assert payload["schema_version"] == 3
     assert payload["summary"]["perturber_comparison_count"] == 1
     assert payload["perturber_comparisons"][0]["designation"] == "Earth"
 
