@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from solar_radar import horizons, simulation
+from solar_radar import assist_engine, horizons, simulation
 from solar_radar.models import (
     Result,
     SimulationConfig,
@@ -34,18 +34,27 @@ def predict(
     if not state.ok:
         return _blocked(state)
 
-    perturbers = horizons.get_perturber_states(
-        config.perturbers,
-        epoch_jd_tdb,
-    )
-    if not perturbers.ok:
-        return _blocked(perturbers)
+    if config.engine == "assist":
+        # ASSIST obtains all massive perturber positions directly from
+        # the JPL ephemeris files, so extra Horizons calls are unnecessary.
+        sim = assist_engine.run_assist_simulation(
+            [],
+            [state.data],
+            config,
+        )
+    else:
+        perturbers = horizons.get_perturber_states(
+            config.perturbers,
+            epoch_jd_tdb,
+        )
+        if not perturbers.ok:
+            return _blocked(perturbers)
 
-    sim = simulation.run_simulation(
-        perturbers.data,
-        [state.data],
-        config,
-    )
+        sim = simulation.run_simulation(
+            perturbers.data,
+            [state.data],
+            config,
+        )
 
     if not sim.ok:
         return _blocked(sim)
@@ -54,8 +63,8 @@ def predict(
         Status.OK,
         SOURCE,
         (
-            f"Integrated {config.horizon_days} days with "
-            f"{config.integrator}."
+            f"Integrated {config.horizon_days} days using "
+            f"{config.engine} ({config.integrator})."
         ),
         data=sim.data,
     )

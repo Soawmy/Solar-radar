@@ -96,6 +96,17 @@ with st.sidebar:
         key="main_physics_model",
     )
 
+    engine = st.selectbox(
+        "Prediction engine",
+        options=("rebound", "assist"),
+        format_func=lambda value: {
+            "rebound": "REBOUND (existing)",
+            "assist": "ASSIST (JPL ephemeris)",
+        }[value],
+        help="ASSIST requires its isolated Python 3.12 environment and local JPL ephemerides.",
+        key="main_prediction_engine",
+    )
+
     config = SimulationConfig(
         integrator=st.selectbox("Integrator", INTEGRATORS),
         horizon_days=st.number_input(
@@ -105,6 +116,7 @@ with st.sidebar:
             "Output step [days]", 0.01, 365.0, 1.0
         ),
         physics_model=physics_model,
+        engine=engine,
     )
 
     st.header("Data sources")

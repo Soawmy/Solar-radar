@@ -98,8 +98,33 @@ class SimulationConfig:
     perturbers: tuple[str, ...] = DEFAULT_PERTURBERS
     ias15_epsilon: float = 1e-9
     physics_model: str = "newtonian"
+    engine: str = "rebound"
+    non_gravitational_parameters: tuple[float, float, float] = (0.0, 0.0, 0.0)
 
     def __post_init__(self) -> None:
+        if self.engine not in {"rebound", "assist"}:
+            raise ValueError("engine must be 'rebound' or 'assist'")
+
+        try:
+            parameters = tuple(
+                float(value) for value in self.non_gravitational_parameters
+            )
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(
+                "non_gravitational_parameters must contain three finite numbers"
+            ) from exc
+
+        import math
+
+        if len(parameters) != 3 or not all(
+            math.isfinite(value) for value in parameters
+        ):
+            raise ValueError(
+                "non_gravitational_parameters must contain three finite numbers"
+            )
+
+        object.__setattr__(self, "non_gravitational_parameters", parameters)
+
         if self.integrator not in INTEGRATORS:
             raise ValueError(
                 f"Unknown integrator {self.integrator!r}; use one of {INTEGRATORS}"
