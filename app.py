@@ -85,10 +85,26 @@ with st.sidebar:
     st.caption(f"JD {epoch_jd:.5f} {TIME_SCALE}")
 
     st.header("Simulation")
+
+    physics_model = st.selectbox(
+        "Physics model",
+        options=["newtonian", "gr_full"],
+        format_func=lambda value: {
+            "newtonian": "Newtonian Gravity",
+            "gr_full": "Newtonian + General Relativity",
+        }[value],
+        key="main_physics_model",
+    )
+
     config = SimulationConfig(
         integrator=st.selectbox("Integrator", INTEGRATORS),
-        horizon_days=st.number_input("Horizon [days]", 1.0, 36525.0, 365.25, step=30.0),
-        output_step_days=st.number_input("Output step [days]", 0.01, 365.0, 1.0),
+        horizon_days=st.number_input(
+            "Horizon [days]", 1.0, 36525.0, 365.25, step=30.0
+        ),
+        output_step_days=st.number_input(
+            "Output step [days]", 0.01, 365.0, 1.0
+        ),
+        physics_model=physics_model,
     )
 
     st.header("Data sources")
