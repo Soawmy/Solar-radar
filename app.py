@@ -368,6 +368,80 @@ with tabs[5]:
             width="stretch",
         )
 
+
+        if report.perturber_points:
+            st.subheader("Planetary ephemeris validation")
+
+            planetary_frame = pd.DataFrame([
+                {
+                    "Body": point.designation,
+                    "Day after start": point.day_after_start,
+                    "Position error (km)": point.position_error_km,
+                    "Velocity error (mm/s)": (
+                        point.velocity_error_km_s * 1_000_000
+                    ),
+                }
+                for point in report.perturber_points
+            ])
+
+            planetary_metrics = st.columns(2)
+
+            planetary_metrics[0].metric(
+                "Maximum planetary position error",
+                f"{report.maximum_perturber_position_error_km:.3f} km",
+            )
+
+            planetary_metrics[1].metric(
+                "Maximum planetary velocity error",
+                (
+                    f"{report.maximum_perturber_velocity_error_km_s * 1_000_000:.3f} "
+                    "mm/s"
+                ),
+            )
+
+            planetary_summary = (
+                planetary_frame.groupby("Body", as_index=False)
+                .agg(
+                    Average_position_error_km=(
+                        "Position error (km)", "mean"
+                    ),
+                    Maximum_position_error_km=(
+                        "Position error (km)", "max"
+                    ),
+                    Maximum_velocity_error_mm_s=(
+                        "Velocity error (mm/s)", "max"
+                    ),
+                )
+            )
+
+            st.subheader("Error by massive body")
+            st.dataframe(
+                planetary_summary,
+                hide_index=True,
+                width="stretch",
+            )
+
+            st.subheader("Planetary position error over time")
+            planetary_chart = planetary_frame.pivot(
+                index="Day after start",
+                columns="Body",
+                values="Position error (km)",
+            )
+
+            st.line_chart(
+                planetary_chart,
+                width="stretch",
+            )
+
+            with st.expander("Detailed planetary comparisons"):
+                st.dataframe(
+                    planetary_frame.sort_values(
+                        ["Body", "Day after start"]
+                    ),
+                    hide_index=True,
+                    width="stretch",
+                )
+
         safe_designation = "".join(
             character
             if character.isalnum() or character in "-_"

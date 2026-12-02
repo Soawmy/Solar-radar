@@ -29,14 +29,22 @@ def _validate_report(report: BacktestReport) -> str | None:
         report.maximum_position_error_km,
         report.average_velocity_error_km_s,
         report.maximum_velocity_error_km_s,
+        report.ias15_epsilon,
+        report.average_perturber_position_error_km,
+        report.maximum_perturber_position_error_km,
+        report.average_perturber_velocity_error_km_s,
+        report.maximum_perturber_velocity_error_km_s,
     ]
 
     for value in metadata:
         if not math.isfinite(float(value)):
             return "The report contains non-finite metadata."
 
-    for point in report.points:
+    for point in (*report.points, *report.perturber_points):
         for value in asdict(point).values():
+            if isinstance(value, str):
+                continue
+
             values = value if isinstance(value, tuple) else (value,)
 
             for item in values:
@@ -81,13 +89,14 @@ def export_json(
         return Result(Status.ERROR, SOURCE, path_error)
 
     payload = {
-        "schema_version": 1,
+        "schema_version": 2,
         "experiment": {
             "designation": report.designation,
             "start_epoch_jd_tdb": report.start_epoch_jd_tdb,
             "horizon_days": report.horizon_days,
             "output_step_days": report.output_step_days,
             "integrator": report.integrator,
+            "ias15_epsilon": report.ias15_epsilon,
             "perturbers": list(report.perturbers),
         },
         "summary": {
@@ -104,9 +113,25 @@ def export_json(
             "maximum_velocity_error_km_s": (
                 report.maximum_velocity_error_km_s
             ),
+            "perturber_comparison_count": len(report.perturber_points),
+            "average_perturber_position_error_km": (
+                report.average_perturber_position_error_km
+            ),
+            "maximum_perturber_position_error_km": (
+                report.maximum_perturber_position_error_km
+            ),
+            "average_perturber_velocity_error_km_s": (
+                report.average_perturber_velocity_error_km_s
+            ),
+            "maximum_perturber_velocity_error_km_s": (
+                report.maximum_perturber_velocity_error_km_s
+            ),
         },
         "comparisons": [
             asdict(point) for point in report.points
+        ],
+        "perturber_comparisons": [
+            asdict(point) for point in report.perturber_points
         ],
     }
 
@@ -136,11 +161,12 @@ def export_json(
     )
 
 
+
 def export_csv(
     report: BacktestReport,
     destination: str | Path,
 ) -> Result[Path]:
-    """Export one CSV row per JPL comparison checkpoint."""
+    """Export target and planetary comparisons in one CSV file."""
 
     validation_error = _validate_report(report)
 
@@ -155,31 +181,38 @@ def export_csv(
     axes = ("x", "y", "z")
     rows = []
 
-    for point in report.points:
+    comparison_items = [
+        ("target", report.designation, point)
+        for point in report.points
+    ]
+
+    comparison_items.extend(
+        ("perturber", point.designation, point)
+        for point in report.perturber_points
+    )
+
+    for comparison_type, compared_body, point in comparison_items:
         row = {
             "designation": report.designation,
+            "comparison_type": comparison_type,
+            "compared_body": compared_body,
             "start_epoch_jd_tdb": report.start_epoch_jd_tdb,
             "horizon_days": report.horizon_days,
             "output_step_days": report.output_step_days,
             "integrator": report.integrator,
+            "ias15_epsilon": report.ias15_epsilon,
             "perturbers": ";".join(report.perturbers),
             "day_after_start": point.day_after_start,
             "epoch_jd_tdb": point.epoch_jd_tdb,
         }
 
-        for axis, value in zip(
-            axes, point.predicted_position_au
-        ):
+        for axis, value in zip(axes, point.predicted_position_au):
             row[f"predicted_position_{axis}_au"] = value
 
-        for axis, value in zip(
-            axes, point.reference_position_au
-        ):
+        for axis, value in zip(axes, point.reference_position_au):
             row[f"reference_position_{axis}_au"] = value
 
-        for axis, value in zip(
-            axes, point.position_difference_km
-        ):
+        for axis, value in zip(axes, point.position_difference_km):
             row[f"position_difference_{axis}_km"] = value
 
         row["position_error_km"] = point.position_error_km
@@ -205,6 +238,12 @@ def export_csv(
         )
         row["maximum_position_error_km"] = (
             report.maximum_position_error_km
+        )
+        row["average_perturber_position_error_km"] = (
+            report.average_perturber_position_error_km
+        )
+        row["maximum_perturber_position_error_km"] = (
+            report.maximum_perturber_position_error_km
         )
 
         rows.append(row)
@@ -233,6 +272,6 @@ def export_csv(
     return Result(
         Status.OK,
         SOURCE,
-        f"CSV report exported to {path}.",
+        f"Combined target and planetary CSV exported to {path}.",
         data=path,
     )

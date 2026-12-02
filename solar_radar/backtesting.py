@@ -38,6 +38,26 @@ class BacktestPoint:
     velocity_error_km_s: float
 
 
+
+@dataclass(frozen=True)
+class PerturberBacktestPoint:
+    """Comparison between a simulated massive body and JPL Horizons."""
+
+    designation: str
+    day_after_start: float
+    epoch_jd_tdb: float
+
+    predicted_position_au: tuple[float, float, float]
+    reference_position_au: tuple[float, float, float]
+    position_difference_km: tuple[float, float, float]
+    position_error_km: float
+
+    predicted_velocity_au_per_day: tuple[float, float, float]
+    reference_velocity_au_per_day: tuple[float, float, float]
+    velocity_difference_km_s: tuple[float, float, float]
+    velocity_error_km_s: float
+
+
 @dataclass(frozen=True)
 class BacktestReport:
     """Reproducible summary of one backtesting experiment."""
@@ -49,6 +69,8 @@ class BacktestReport:
     integrator: str
     perturbers: tuple[str, ...]
     points: tuple[BacktestPoint, ...]
+    ias15_epsilon: float = 1e-9
+    perturber_points: tuple[PerturberBacktestPoint, ...] = ()
 
     @property
     def average_position_error_km(self) -> float:
@@ -69,6 +91,43 @@ class BacktestReport:
     @property
     def maximum_velocity_error_km_s(self) -> float:
         return max(point.velocity_error_km_s for point in self.points)
+
+
+    @property
+    def average_perturber_position_error_km(self) -> float:
+        if not self.perturber_points:
+            return 0.0
+
+        return math.fsum(
+            point.position_error_km for point in self.perturber_points
+        ) / len(self.perturber_points)
+
+    @property
+    def maximum_perturber_position_error_km(self) -> float:
+        if not self.perturber_points:
+            return 0.0
+
+        return max(
+            point.position_error_km for point in self.perturber_points
+        )
+
+    @property
+    def average_perturber_velocity_error_km_s(self) -> float:
+        if not self.perturber_points:
+            return 0.0
+
+        return math.fsum(
+            point.velocity_error_km_s for point in self.perturber_points
+        ) / len(self.perturber_points)
+
+    @property
+    def maximum_perturber_velocity_error_km_s(self) -> float:
+        if not self.perturber_points:
+            return 0.0
+
+        return max(
+            point.velocity_error_km_s for point in self.perturber_points
+        )
 
 
 def _error(message: str) -> Result[BacktestReport]:
@@ -384,6 +443,177 @@ def run_backtest(
             )
         )
 
+
+    # Compare every simulated massive body against JPL Horizons.
+    # Older/mock prediction results without perturber trajectories are
+    # still supported, while the real simulation always supplies them.
+    perturber_comparison_points = []
+
+    if output.perturber_trajectories:
+        simulated_perturbers = {}
+
+        for item in output.perturber_trajectories:
+            key = item.designation.strip().casefold()
+
+            if not key or key in simulated_perturbers:
+                return _error(
+                    "Simulation returned invalid or duplicate perturber trajectories."
+                )
+
+            simulated_perturbers[key] = item
+
+        expected_names = {
+            name.strip().casefold()
+            for name in config.perturbers
+        }
+
+        if set(simulated_perturbers) != expected_names:
+            return _error(
+                "Simulation perturber trajectories do not match the configuration."
+            )
+
+        reference_epochs = tuple(
+            start_epoch + day for day in normalized_checkpoints
+        )
+
+        reference_result = horizons.get_perturber_states_at_epochs(
+            tuple(
+                item.designation
+                for item in output.perturber_trajectories
+            ),
+            reference_epochs,
+        )
+
+        if not reference_result.ok:
+            return _blocked(reference_result)
+
+        if not isinstance(reference_result.data, dict):
+            return _error("JPL returned an invalid planetary reference collection.")
+
+        references_by_name = {
+            name.strip().casefold(): states
+            for name, states in reference_result.data.items()
+            if isinstance(name, str)
+        }
+
+        for item in output.perturber_trajectories:
+            name = item.designation.strip()
+            key = name.casefold()
+
+            reference_states = references_by_name.get(key)
+
+            if reference_states is None:
+                return _error(
+                    f"JPL did not return reference states for {name}."
+                )
+
+            if len(reference_states) != len(normalized_checkpoints):
+                return _error(
+                    f"JPL returned an incomplete reference series for {name}."
+                )
+
+            for day, requested_epoch, reference in zip(
+                normalized_checkpoints,
+                reference_epochs,
+                reference_states,
+            ):
+                expected_reference_epoch = float(
+                    f"{requested_epoch:.9f}"
+                )
+
+                if reference.designation.casefold() != key:
+                    return _error(
+                        f"JPL returned an unexpected body for {name}."
+                    )
+
+                if abs(
+                    reference.epoch_jd_tdb - expected_reference_epoch
+                ) > 1e-8:
+                    return _error(
+                        f"JPL returned an unexpected epoch for {name}."
+                    )
+
+                if reference.frame != item.frame:
+                    return _error(
+                        f"Reference frame mismatch for {name} at day {day:g}."
+                    )
+
+                try:
+                    predicted_position, predicted_velocity = (
+                        _trajectory_state_at(item, requested_epoch)
+                    )
+                except (TypeError, ValueError, FloatingPointError) as exc:
+                    return _error(
+                        f"Could not interpolate {name} at day {day:g}: {exc}"
+                    )
+
+                reference_position = np.asarray(
+                    reference.position_au,
+                    dtype=float,
+                )
+                reference_velocity = np.asarray(
+                    reference.velocity_au_per_day,
+                    dtype=float,
+                )
+
+                if (
+                    reference_position.shape != (3,)
+                    or reference_velocity.shape != (3,)
+                    or not np.isfinite(reference_position).all()
+                    or not np.isfinite(reference_velocity).all()
+                ):
+                    return _error(
+                        f"JPL returned an invalid state vector for {name}."
+                    )
+
+                position_difference_km = (
+                    predicted_position - reference_position
+                ) * AU_KM
+
+                velocity_difference_km_s = (
+                    predicted_velocity - reference_velocity
+                ) * AU_KM / SECONDS_PER_DAY
+
+                position_error_km = float(
+                    np.linalg.norm(position_difference_km)
+                )
+
+                velocity_error_km_s = float(
+                    np.linalg.norm(velocity_difference_km_s)
+                )
+
+                if not (
+                    math.isfinite(position_error_km)
+                    and math.isfinite(velocity_error_km_s)
+                ):
+                    return _error(
+                        f"Invalid planetary comparison result for {name}."
+                    )
+
+                perturber_comparison_points.append(
+                    PerturberBacktestPoint(
+                        designation=name,
+                        day_after_start=day,
+                        epoch_jd_tdb=requested_epoch,
+                        predicted_position_au=_tuple3(predicted_position),
+                        reference_position_au=_tuple3(reference_position),
+                        position_difference_km=_tuple3(
+                            position_difference_km
+                        ),
+                        position_error_km=position_error_km,
+                        predicted_velocity_au_per_day=_tuple3(
+                            predicted_velocity
+                        ),
+                        reference_velocity_au_per_day=_tuple3(
+                            reference_velocity
+                        ),
+                        velocity_difference_km_s=_tuple3(
+                            velocity_difference_km_s
+                        ),
+                        velocity_error_km_s=velocity_error_km_s,
+                    )
+                )
+
     report = BacktestReport(
         designation=designation.strip(),
         start_epoch_jd_tdb=start_epoch,
@@ -392,6 +622,8 @@ def run_backtest(
         integrator=config.integrator,
         perturbers=tuple(config.perturbers),
         points=tuple(comparison_points),
+        ias15_epsilon=float(config.ias15_epsilon),
+        perturber_points=tuple(perturber_comparison_points),
     )
 
     return Result(
@@ -399,7 +631,8 @@ def run_backtest(
         SOURCE,
         (
             f"Completed {len(report.points)} JPL comparisons "
-            f"over a {horizon:g}-day simulation."
+            f"over a {horizon:g}-day simulation. "
+            f"Completed {len(perturber_comparison_points)} planetary comparisons."
         ),
         data=report,
     )

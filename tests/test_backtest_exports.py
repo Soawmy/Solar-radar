@@ -42,7 +42,7 @@ def test_json_export_creates_valid_report(tmp_path):
 
     data = json.loads(destination.read_text(encoding="utf-8"))
 
-    assert data["schema_version"] == 1
+    assert data["schema_version"] == 2
     assert data["experiment"]["designation"] == "99942"
     assert data["summary"]["comparison_count"] == 1
     assert data["summary"]["maximum_position_error_km"] == 1.5
