@@ -2,7 +2,7 @@
 
 Solar Radar is a Python/Streamlit application for physics-based small-body trajectory prediction. It obtains a target's barycentric state from JPL Horizons, propagates that state with ASSIST or REBOUND, and presents the computed samples in an interactive 3-D Solar System view.
 
-> **Current status: scientific preview (V0.2.0).** The prediction and visualization workflow is implemented. Newly reported-object discovery feeds, MPC orbit fallback, Scout, and automated SBDB orbit retrieval remain future work. Do not describe this preview as a validated operational warning system.
+> **Current status: V1 scientific core release gate passed (2026-12-04).** The V1 backend supports user-entered known objects resolved by JPL Horizons. Both numerical engines, live JPL backtests, automated tests, dependency checks, exports, and Streamlit startup passed. Final UI design and visual acceptance remain. This is not a new-object discovery feed or an operational warning system.
 
 ## What works
 

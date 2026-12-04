@@ -1,6 +1,6 @@
 # PROJECT_STATE: Solar Radar
 
-**Current status:** V0.2.0 scientific preview; main prediction workflow is wired into the Streamlit UI.
+**Current status:** V1 scientific core release gate passed; final UI design/visual acceptance remains.
 **Last updated:** 2026-12-04
 **Current branch:** `feature/jpl-horizons`
 
@@ -52,3 +52,24 @@ A no-paid-API, physics-based asteroid trajectory application. JPL Horizons suppl
 ## Git workflow
 
 Every meaningful validated checkpoint must be committed before starting the next one. Stage only files related to that checkpoint. Keep local MPC archives, downloaded ephemerides, generated caches and logs outside Git unless there is a specific reason to version them.
+
+
+## V1 scientific core release gate
+
+**Result:** PASS on 2026-12-04.
+
+- Automated test suite: 136 passed, 2 warnings in 7.75s
+- Main Python dependency check: PASS
+- ASSIST environment: Python 3.12.3, ASSIST 1.2.3, REBOUND 4.6.0; dependency lock and local JPL ephemerides verified
+- Live target: `2024 YR4`, 30-day forecast, 0.25-day output interval
+- ASSIST target/planetary comparisons: 3 / 30; maximum position residuals 0.00993491 km / 0.00241022 km
+- REBOUND target/planetary comparisons: 3 / 30; maximum position residuals 0.00892208 km / 10.0028 km
+- CSV and JSON backtest exports: PASS for both engines
+- Streamlit server health endpoint: PASS
+- Full machine-readable and detailed report: `reports/releases/solar_radar_v1_backend_release_gate_20261204T192516Z.md` (external run logs/exports are under the user's home directory)
+
+Residual thresholds in this gate are gross regression checks, not a claim of real-world forecast accuracy or independent blind validation.
+
+## V1 scope boundary
+
+V1 is a **known-object prediction and analysis application**: the user supplies a designation that JPL Horizons can resolve. The following remain outside this V1 release scope: MPC NEOCP/PCCP live discovery, MPC orbit fallback, JPL Scout integration, automatic general-purpose covariance propagation coupled to every prediction, and independent chronological blind validation. The app must not be presented as a discovery radar or an operational impact-warning system.
