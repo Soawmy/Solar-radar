@@ -74,3 +74,59 @@ def test_target_centered_scene_translates_target_start_to_origin():
     assert list(target_line.x)[0] == pytest.approx(0.0)
     assert list(target_line.y)[0] == pytest.approx(0.0)
     assert list(target_line.z)[0] == pytest.approx(0.0)
+
+
+def test_inner_scene_is_sun_centred_with_a_top_down_camera():
+    times = np.array([2450000.5, 2450001.5, 2450002.5])
+    sun = make_trajectory("Sun", [[10.0, 2.0, 0.0], [10.001, 2.0, 0.0], [10.002, 2.0, 0.0]], times=times)
+    earth = make_trajectory("Earth", [[11.0, 2.0, 0.0], [10.99, 2.1, 0.0], [10.97, 2.2, 0.0]], times=times)
+    target = make_trajectory("99942", [[10.8, 2.1, 0.0], [10.79, 2.12, 0.0], [10.77, 2.14, 0.0]], times=times)
+
+    fig = trajectory_figure([sun, earth, target], focus_mode="inner", target_designation="99942", animate=False)
+    sun_track = next(trace for trace in fig.data if (trace.name or "").startswith("Sun") and trace.mode == "lines")
+    target_track = next(trace for trace in fig.data if "N-body prediction" in (trace.name or ""))
+
+    assert list(sun_track.x) == pytest.approx([0.0, 0.001, 0.002])
+    assert list(target_track.x) == pytest.approx([0.8, 0.79, 0.77])
+    assert fig.layout.scene.camera.projection.type == "orthographic"
+    assert fig.layout.scene.camera.eye.z > 2.0
+    assert fig.layout.scene.xaxis.visible is False
+    assert fig.layout.scene.yaxis.visible is False
+    assert fig.layout.scene.aspectratio.z <= 0.15
+
+
+def test_inner_focus_does_not_zoom_out_for_outer_planets():
+    times = np.array([2450000.5, 2450001.5])
+    sun = make_trajectory("Sun", [[0, 0, 0], [0.001, 0, 0]], times=times)
+    earth = make_trajectory("Earth", [[1, 0, 0], [0.99, 0.1, 0]], times=times)
+    neptune = make_trajectory("Neptune", [[30, 0, 0], [29.99, 0.1, 0]], times=times)
+    target = make_trajectory("99942", [[0.8, 0.1, 0], [0.79, 0.12, 0]], times=times)
+
+    inner = trajectory_figure([sun, earth, neptune, target], focus_mode="inner", animate=False)
+    full = trajectory_figure([sun, earth, neptune, target], focus_mode="full", animate=False)
+
+    inner_radius = max(abs(value) for value in inner.layout.scene.xaxis.range)
+    full_radius = max(abs(value) for value in full.layout.scene.xaxis.range)
+    assert inner_radius < 3.0
+    assert full_radius > 20.0
+
+
+def test_orbit_guides_are_distinct_from_integrated_target_track():
+    times = np.array([2450000.5, 2450001.5, 2450002.5])
+    sun = make_trajectory("Sun", [[0, 0, 0], [0.001, 0, 0], [0.002, 0, 0]], times=times)
+    target = make_trajectory(
+        "99942",
+        [[0.8, 0, 0], [0.799, 0.02, 0], [0.796, 0.04, 0]],
+        times=times,
+    )
+    # Use a bound-orbit-like velocity so an osculating context guide is created.
+    target.velocities_au_per_day[:] = np.array([0.0, 0.024, 0.0])
+
+    fig = trajectory_figure([sun, target], focus_mode="inner", animate=False)
+    guide = next(trace for trace in fig.data if "osculating orbit" in (trace.name or ""))
+    integrated = next(trace for trace in fig.data if "N-body prediction" in (trace.name or ""))
+
+    assert len(guide.x) >= 300
+    assert len(integrated.x) == len(times)
+    assert guide.line.dash == "dot"
+    assert integrated.line.width > guide.line.width

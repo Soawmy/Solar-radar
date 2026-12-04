@@ -163,21 +163,12 @@ def trajectory_figure(
     target_designation: str | None = None,
     animate: bool = True,
 ) -> go.Figure:
-    """Render integrated trajectories with focus modes and a time slider.
+    """Render a Sun-centred Solar-System scene from integrated states.
 
-    Parameters
-    ----------
-    trajectories:
-        Actual target and massive-body trajectories returned by the integrator.
-    focus_mode:
-        ``inner`` shows the inner planets and target; ``full`` shows every
-        supplied body; ``target`` translates the scene to the target's initial
-        position for a local relative view.
-    target_designation:
-        User-selected target name. If omitted, the first non-planet trajectory
-        is treated as the target.
-    animate:
-        Add a Plotly timeline slider and play/pause controls.
+    Bright solid lines are the actual numerical integration samples. Coloured
+    dotted/dashed lines are two-body osculating orbit guides derived from each
+    body's initial state; they provide orbital context and are not forecasts.
+    Planet sizes are deliberately enlarged for screen readability.
     """
     if not trajectories:
         return empty_scene("Solar System · no prediction loaded")
@@ -197,16 +188,21 @@ def trajectory_figure(
         )
 
     mode = focus_mode.strip().casefold().replace(" ", "_")
+    inner_names = {"sun", "mercury", "venus", "earth", "moon", "mars"}
     if mode in {"inner", "inner_solar_system"}:
-        allowed = {"sun", "mercury", "venus", "earth", "moon", "mars"}
         visible = [
             item for item in trajectories
-            if item is target or item.designation.strip().casefold() in allowed
+            if item is target or item.designation.strip().casefold() in inner_names
         ]
         title_mode = "Inner Solar System"
     elif mode in {"target", "target_centered", "target-centred", "target_centered_neighborhood"}:
-        visible = list(trajectories)
-        title_mode = "Target-centred view"
+        # The asteroid-centred view is a local neighbourhood, not a full-system
+        # view that would make the target microscopic beside Neptune.
+        visible = [
+            item for item in trajectories
+            if item is target or item.designation.strip().casefold() in inner_names
+        ]
+        title_mode = "Asteroid-centred neighbourhood"
     elif mode in {"full", "full_solar_system"}:
         visible = list(trajectories)
         title_mode = "Full Solar System"
@@ -223,123 +219,181 @@ def trajectory_figure(
 
     target_entry = next(entry for entry in validated if entry[0] is target)
     target_times = target_entry[1]
-    target_positions = target_entry[2]
-    sun_entry = next((entry for entry in validated if entry[0].designation.strip().casefold() == "sun"), None)
-    origin = target_positions[0].copy() if mode in {"target", "target_centered", "target-centred", "target_centered_neighborhood"} else np.zeros(3)
+    target_horizon = float(target_times[-1] - target_times[0])
 
-    transformed = []
-    all_points = []
+    sun_entry_original = next(
+        (entry for entry in validated if entry[0].designation.strip().casefold() == "sun"),
+        None,
+    )
+    if mode in {"target", "target_centered", "target-centred", "target_centered_neighborhood"}:
+        origin = target_entry[2][0].copy()
+    elif sun_entry_original is not None:
+        # Translating a barycentric solution to the Sun's initial position does
+        # not change any relative geometry; it simply centres the viewer.
+        origin = sun_entry_original[2][0].copy()
+    else:
+        origin = np.zeros(3, dtype=float)
+
+    sun_position_original = (
+        sun_entry_original[2][0].copy() if sun_entry_original is not None else None
+    )
+    sun_velocity_original = (
+        sun_entry_original[3][0].copy() if sun_entry_original is not None else None
+    )
+
+    transformed: list[tuple[Trajectory, np.ndarray, np.ndarray, np.ndarray]] = []
+    all_points: list[np.ndarray] = []
     for item, times, positions, velocities in validated:
         shifted = positions - origin
         transformed.append((item, times, shifted, velocities))
         all_points.append(shifted)
 
-    sun_entry = next((entry for entry in validated if entry[0].designation.strip().casefold() == "sun"), None)
-    orbit_guides = []
-    # Draw faint, mathematically derived osculating orbit guides. These are
-    # two-body context curves based on the initial state, not N-body output.
-    if sun_entry is not None:
-        sun_position = sun_entry[2][0]
-        sun_velocity = sun_entry[3][0]
-        for item, times, positions, velocities in transformed:
+    orbit_guides: list[tuple[Trajectory, np.ndarray]] = []
+    if sun_position_original is not None and sun_velocity_original is not None:
+        for item, times, positions, velocities in validated:
             if item.designation.strip().casefold() == "sun":
                 continue
             guide = _osculating_orbit_guide(
                 np.asarray(item.positions_au, dtype=float)[0],
                 velocities[0],
-                sun_position,
-                sun_velocity,
+                sun_position_original,
+                sun_velocity_original,
+                samples=360,
             )
             if guide is not None:
                 guide = guide - origin
                 orbit_guides.append((item, guide))
                 all_points.append(guide)
 
-    all_xyz = np.vstack(all_points)
-    finite_abs = np.abs(all_xyz[np.isfinite(all_xyz)])
-    limit = float(np.max(finite_abs)) if finite_abs.size else 1.0
-    if not np.isfinite(limit) or limit < 1e-6:
-        limit = 1.0
-    limit *= 1.12
+    finite_points = [
+        values[np.all(np.isfinite(values), axis=1)]
+        for values in all_points
+        if values.ndim == 2 and values.shape[1] == 3
+    ]
+    finite_points = [values for values in finite_points if len(values)]
+    if not finite_points:
+        raise ValueError("No finite points are available for the Solar System scene.")
+    all_xyz = np.vstack(finite_points)
 
-    horizon = float(target_times[-1] - target_times[0])
-    title = f"{title_mode} · {target.designation} · {horizon:.1f}-day forecast"
+    # Use a circular ecliptic-plane field of view centred on the Sun (or target
+    # in the local view). The previous cubic bounds and oblique camera made the
+    # entire orbital system look like a tiny tilted wireframe.
+    xy_radius = np.linalg.norm(all_xyz[:, :2], axis=1)
+    radius = float(np.max(xy_radius)) if len(xy_radius) else 1.0
+    if not np.isfinite(radius) or radius < 1e-5:
+        radius = 1.0
+    radius *= 1.14
+    z_extent = float(np.max(np.abs(all_xyz[:, 2]))) if all_xyz.size else 0.0
+    z_extent = max(z_extent * 1.18, radius * 0.035, 0.015)
+
     fig = go.Figure()
     moving_trace_indices: list[int] = []
     frame_sources: list[tuple[np.ndarray, np.ndarray]] = []
-    start_target = None
-    end_target = None
 
+    # Complete osculating orbit guides establish the Solar-System geometry.
+    # They are visually prominent but explicitly differentiated from the
+    # brighter finite-horizon N-body trajectory below.
     for item, guide in orbit_guides:
+        is_target = item is target
         guide_key = item.designation.strip().casefold()
-        guide_color = "#FF8BA0" if item is target else BODY_COLORS.get(guide_key, "#FF8BA0")
+        color = "#FF4F86" if is_target else BODY_COLORS.get(guide_key, "#80A9D8")
         fig.add_trace(go.Scatter3d(
             x=guide[:, 0], y=guide[:, 1], z=guide[:, 2],
             mode="lines",
-            name=f"{item.designation} · osculating orbit guide",
+            name=(f"{item.designation} · osculating orbit" if is_target else f"{item.designation} orbit"),
             legendgroup=item.designation,
-            line={"color": guide_color, "width": 1.2, "dash": "dot"},
-            opacity=0.36,
+            showlegend=is_target,
+            line={"color": color, "width": 3.2 if is_target else 2.2, "dash": "dot" if is_target else "dash"},
+            opacity=0.92 if is_target else 0.68,
             hoverinfo="skip",
         ))
 
+    # Integrated tracks and moving position markers.
     for item, times, positions, velocities in transformed:
         name_key = item.designation.strip().casefold()
         is_target = item is target
-        color = "#FF5577" if is_target else BODY_COLORS.get(name_key, "#FF5577")
-        width = 5 if is_target else (3 if name_key in {"sun", "earth", "mars", "venus"} else 2)
-        custom_days = times - times[0]
+        is_sun = name_key == "sun"
+        color = "#FF4F86" if is_target else BODY_COLORS.get(name_key, "#8AA4C8")
 
         fig.add_trace(go.Scatter3d(
-            x=positions[:, 0],
-            y=positions[:, 1],
-            z=positions[:, 2],
+            x=positions[:, 0], y=positions[:, 1], z=positions[:, 2],
             mode="lines",
-            name=f"{item.designation} · predicted track" if is_target else item.designation,
+            name=(f"{item.designation} · predicted track (N-body prediction)" if is_target else item.designation),
             legendgroup=item.designation,
-            line={"color": color, "width": width},
-            customdata=custom_days,
+            showlegend=not is_sun,
+            line={
+                "color": color,
+                "width": 5.5 if is_target else (2.2 if is_sun else 1.8),
+            },
+            opacity=1.0 if is_target else (0.95 if is_sun else 0.42),
+            customdata=times - times[0],
             hovertemplate=(
                 f"<b>{item.designation}</b><br>"
-                "Forecast day: +%{customdata:.2f} d<br>"
-                "X: %{x:.5f} AU<br>Y: %{y:.5f} AU<br>Z: %{z:.5f} AU"
+                "Integrated forecast: +%{customdata:.2f} days<br>"
+                "X: %{x:.6f} AU<br>Y: %{y:.6f} AU<br>Z: %{z:.6f} AU"
                 "<extra></extra>"
             ),
         ))
 
-        if is_target:
-            start_target = positions[0]
-            end_target = positions[-1]
+        if is_sun:
+            # Screen-readable glow and solar disc; marker sizes are not to scale.
+            sx, sy, sz = positions[0]
             fig.add_trace(go.Scatter3d(
-                x=[start_target[0]], y=[start_target[1]], z=[start_target[2]],
+                x=[sx], y=[sy], z=[sz], mode="markers",
+                name="Solar glow", showlegend=False, hoverinfo="skip",
+                marker={"size": 44, "color": "#FFC857", "opacity": 0.16, "line": {"width": 0}},
+            ))
+            fig.add_trace(go.Scatter3d(
+                x=[sx], y=[sy], z=[sz], mode="markers+text",
+                name="Sun", legendgroup="Sun", showlegend=True,
+                text=["SUN"], textposition="top center",
+                textfont={"size": 10, "color": "#FFE3A0"},
+                marker={"size": 19, "color": "#FFD166", "line": {"color": "#FFF1C2", "width": 1.2}},
+                hovertemplate="<b>Sun</b><br>Scene origin · heliocentric display<extra></extra>",
+            ))
+        elif is_target:
+            start = positions[0]
+            end = positions[-1]
+            fig.add_trace(go.Scatter3d(
+                x=[start[0]], y=[start[1]], z=[start[2]],
                 mode="markers", name="Prediction start",
-                marker={"size": 7, "symbol": "diamond", "color": "#FFFFFF", "line": {"color": "#FF5577", "width": 2}},
+                marker={"size": 8, "symbol": "diamond", "color": "#E8F1FF", "line": {"color": "#FF4F86", "width": 2}},
                 hovertemplate="<b>Prediction start</b><extra></extra>",
             ))
             fig.add_trace(go.Scatter3d(
-                x=[end_target[0]], y=[end_target[1]], z=[end_target[2]],
-                mode="markers", name="Predicted end",
-                marker={"size": 10, "symbol": "diamond", "color": "#FF5577", "line": {"color": "#FFFFFF", "width": 1}},
+                x=[end[0]], y=[end[1]], z=[end[2]],
+                mode="markers+text", name="Predicted end",
+                text=[item.designation], textposition="top center",
+                textfont={"size": 11, "color": "#FF8BA9"},
+                marker={"size": 10, "symbol": "diamond", "color": "#FF4F86", "line": {"color": "#FFFFFF", "width": 1.1}},
                 hovertemplate="<b>Predicted end</b><extra></extra>",
             ))
+        else:
+            # Initial planet markers provide clear reference points while the
+            # animated markers travel along the integrated samples.
+            fig.add_trace(go.Scatter3d(
+                x=[positions[0, 0]], y=[positions[0, 1]], z=[positions[0, 2]],
+                mode="markers", name=f"{item.designation} initial position",
+                showlegend=False, legendgroup=item.designation,
+                marker={"size": 6.5, "color": color, "line": {"color": "#E2E8F0", "width": 0.55}},
+                hovertemplate=f"<b>{item.designation}</b> · initial position<extra></extra>",
+            ))
 
-        marker_size = 8 if is_target else (13 if name_key == "sun" else 5)
-        marker_symbol = "circle" if not is_target else "circle"
+        # These markers are updated by the Plotly timeline frames.
         moving_trace_indices.append(len(fig.data))
+        marker_size = 12 if is_target else (17 if is_sun else 7)
         fig.add_trace(go.Scatter3d(
             x=[positions[0, 0]], y=[positions[0, 1]], z=[positions[0, 2]],
             mode="markers",
-            name=f"{item.designation} · current marker",
+            name=f"{item.designation} · animated position",
             legendgroup=item.designation,
             showlegend=False,
-            marker={"size": marker_size, "symbol": marker_symbol, "color": color, "line": {"color": "#FFFFFF", "width": 0.5}},
+            marker={"size": marker_size, "color": color, "line": {"color": "#FFFFFF", "width": 0.8}},
             customdata=[0.0],
             hovertemplate=f"<b>{item.designation}</b><br>Forecast day: +%{{customdata:.2f}} d<extra></extra>",
         ))
         frame_sources.append((times - times[0], positions))
 
-    # Animate all body markers together. Limit frame count so a long, finely
-    # sampled prediction remains responsive in a browser.
     if animate and moving_trace_indices:
         sample_count = min(len(frame_sources[0][0]), 61)
         frame_indices = np.unique(np.linspace(
@@ -353,17 +407,11 @@ def trajectory_figure(
             for days_axis, positions in frame_sources:
                 idx = min(frame_index, len(positions) - 1)
                 frame_data.append(go.Scatter3d(
-                    x=[positions[idx, 0]],
-                    y=[positions[idx, 1]],
-                    z=[positions[idx, 2]],
+                    x=[positions[idx, 0]], y=[positions[idx, 1]], z=[positions[idx, 2]],
                     customdata=[float(days_axis[idx])],
                 ))
             frame_name = f"sample-{int(frame_index)}"
-            frames.append(go.Frame(
-                name=frame_name,
-                data=frame_data,
-                traces=moving_trace_indices,
-            ))
+            frames.append(go.Frame(name=frame_name, data=frame_data, traces=moving_trace_indices))
             slider_steps.append({
                 "method": "animate",
                 "label": f"+{days:.1f} d",
@@ -376,44 +424,59 @@ def trajectory_figure(
         fig.frames = frames
         fig.update_layout(
             updatemenus=[{
-                "type": "buttons",
-                "showactive": False,
-                "x": 1.0,
-                "y": 1.12,
-                "xanchor": "right",
-                "yanchor": "top",
+                "type": "buttons", "showactive": False,
+                "x": 0.99, "y": 1.12, "xanchor": "right", "yanchor": "top",
                 "buttons": [
-                    {"label": "▶ Play", "method": "animate", "args": [None, {"fromcurrent": True, "frame": {"duration": 75, "redraw": True}, "transition": {"duration": 0}}]},
+                    {"label": "▶ Play", "method": "animate", "args": [None, {"fromcurrent": True, "frame": {"duration": 90, "redraw": True}, "transition": {"duration": 0}}]},
                     {"label": "Ⅱ Pause", "method": "animate", "args": [[None], {"mode": "immediate", "frame": {"duration": 0, "redraw": False}, "transition": {"duration": 0}}]},
                 ],
-                "font": {"color": "#F8FAFC"},
-                "bgcolor": "#172033",
-                "bordercolor": "#334155",
+                "font": {"color": "#F8FAFC"}, "bgcolor": "#162238", "bordercolor": "#435674",
             }],
             sliders=[{
-                "active": 0,
-                "x": 0.03,
-                "len": 0.88,
-                "y": -0.02,
-                "currentvalue": {"prefix": "Forecast time: ", "font": {"color": "#E2E8F0"}},
+                "active": 0, "x": 0.04, "len": 0.90, "y": 0.015,
+                "currentvalue": {"prefix": "Forecast day  ", "font": {"color": "#E2E8F0", "size": 12}},
                 "steps": slider_steps,
-                "bgcolor": "#1E293B",
-                "bordercolor": "#334155",
+                "bgcolor": "#19263A", "bordercolor": "#435674",
                 "font": {"color": "#CBD5E1", "size": 10},
             }],
         )
 
-    axis_range = [-limit, limit]
-    layout = _base_layout(title)
+    layout = _base_layout(f"{title_mode} · {target.designation} · {target_horizon:.1f}-day forecast", height=760)
+    layout["margin"] = {"l": 4, "r": 4, "t": 76, "b": 52}
+    layout["legend"] = {
+        "orientation": "h", "yanchor": "bottom", "y": 1.025,
+        "xanchor": "left", "x": 0.01,
+        "font": {"size": 11, "color": "#DCE5F2"},
+        "bgcolor": "rgba(8,13,24,0.25)",
+        "tracegroupgap": 8,
+    }
+    quiet_axis = {
+        "visible": False,
+        "showbackground": False,
+        "showgrid": False,
+        "zeroline": False,
+        "showline": False,
+        "showticklabels": False,
+        "ticks": "",
+    }
     layout["scene"].update({
-        "xaxis": {**layout["scene"]["xaxis"], "range": axis_range},
-        "yaxis": {**layout["scene"]["yaxis"], "range": axis_range},
-        "zaxis": {**layout["scene"]["zaxis"], "range": axis_range},
+        "xaxis": {**layout["scene"]["xaxis"], **quiet_axis, "range": [-radius, radius]},
+        "yaxis": {**layout["scene"]["yaxis"], **quiet_axis, "range": [-radius, radius]},
+        "zaxis": {**layout["scene"]["zaxis"], **quiet_axis, "range": [-z_extent, z_extent]},
+        "aspectmode": "manual",
+        "aspectratio": {"x": 1.0, "y": 1.0, "z": 0.14},
+        "camera": {
+            # Mostly above the ecliptic plane, with a small tilt so this remains
+            # an interactive 3-D scene rather than a flat 2-D orbit chart.
+            "eye": {"x": 0.24, "y": -0.30, "z": 2.35},
+            "up": {"x": 0.0, "y": 1.0, "z": 0.0},
+            "projection": {"type": "orthographic"},
+        },
+        "bgcolor": "#050A13",
     })
-    if mode in {"target", "target_centered", "target-centred", "target_centered_neighborhood"}:
-        layout["scene"]["xaxis"]["title"]["text"] = "ΔX from target start · AU"
-        layout["scene"]["yaxis"]["title"]["text"] = "ΔY from target start · AU"
-        layout["scene"]["zaxis"]["title"]["text"] = "ΔZ from target start · AU"
+    layout["paper_bgcolor"] = "#050A13"
+    layout["plot_bgcolor"] = "#050A13"
+    layout["uirevision"] = f"solar-radar-v3-{mode}"
     fig.update_layout(**layout)
     return fig
 

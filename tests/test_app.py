@@ -72,3 +72,43 @@ def test_predict_page_is_results_only_and_has_no_second_prediction_action():
     labels = [button.label for button in at.button]
     assert labels.count("Generate prediction") == 1
     assert "Run prediction" not in labels
+
+
+def test_mission_control_exposes_editable_perturbers_and_integrator_accuracy():
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    assert not at.exception
+    assert any(widget.label == "Gravitational perturbers" for widget in at.multiselect)
+    assert any(widget.label == "IAS15 accuracy · ε" for widget in at.number_input)
+    markdown = "\n".join(item.value for item in at.markdown)
+    assert "Selected inputs · live from Mission Control" in markdown
+
+
+def test_prediction_uses_current_mission_control_widget_values(monkeypatch):
+    captured = {}
+
+    def capture_prediction(designation, epoch_jd_tdb, config):
+        captured["designation"] = designation
+        captured["epoch_jd_tdb"] = epoch_jd_tdb
+        captured["config"] = config
+        return _fake_prediction(designation, epoch_jd_tdb, config)
+
+    monkeypatch.setattr(prediction, "predict", capture_prediction)
+    at = AppTest.from_file(APP, default_timeout=60).run()
+
+    next(widget for widget in at.text_input if widget.key == "target_designation").set_value("2024 YR4")
+    next(widget for widget in at.number_input if widget.label == "Forecast horizon · days").set_value(45.0)
+    next(widget for widget in at.number_input if widget.label == "Output interval · days").set_value(0.5)
+    next(widget for widget in at.multiselect if widget.label == "Gravitational perturbers").set_value(["Sun", "Earth", "Jupiter"])
+    next(widget for widget in at.number_input if widget.label == "IAS15 accuracy · ε").set_value(1e-10)
+    next(widget for widget in at.selectbox if widget.label == "Prediction engine").set_value("rebound")
+    at.run()
+
+    next(button for button in at.button if button.label == "Generate prediction").click().run()
+
+    assert not at.exception
+    assert captured["designation"] == "2024 YR4"
+    assert captured["config"].engine == "rebound"
+    assert captured["config"].horizon_days == 45.0
+    assert captured["config"].output_step_days == 0.5
+    assert captured["config"].perturbers == ("Sun", "Earth", "Jupiter")
+    assert captured["config"].ias15_epsilon == 1e-10

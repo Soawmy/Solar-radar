@@ -14,10 +14,11 @@ import streamlit as st
 from astropy.time import Time
 
 from solar_radar import __version__, backtest_exports, backtesting, encounters, horizons, prediction, visualization
-from solar_radar.config import AU_KM, ENDPOINTS, FRAME, SECONDS_PER_DAY, TIME_SCALE, UNITS
+from solar_radar.config import AU_KM, DEFAULT_PERTURBERS, ENDPOINTS, FRAME, SECONDS_PER_DAY, TIME_SCALE, UNITS
 from solar_radar.models import Result, SimulationConfig, Status
 from solar_radar.sources import nasa
 from solar_radar.timescales import utc_to_jd_tdb
+from solar_radar import orbit_scene
 
 
 st.set_page_config(
@@ -102,6 +103,8 @@ def _run_prediction(designation: str, epoch_jd_tdb: float, config: SimulationCon
     st.session_state["prediction_signature"] = signature
     st.session_state["prediction_generated_at"] = datetime.now(timezone.utc)
     st.session_state["prediction_config"] = asdict(config)
+    st.session_state["prediction_target_designation"] = designation.strip()
+    st.session_state["prediction_epoch_jd_tdb"] = float(epoch_jd_tdb)
     if result.ok:
         st.toast("Prediction completed. Results are ready.", icon="🛰️")
 
@@ -155,6 +158,22 @@ def _render_prediction_results(result: Result) -> None:
     _status_message(result, label="Prediction")
     if not result.ok:
         return
+
+    run_config = st.session_state.get("prediction_config", {})
+    run_target = st.session_state.get("prediction_target_designation", "")
+    run_epoch = st.session_state.get("prediction_epoch_jd_tdb")
+    if run_config:
+        with st.expander("Inputs used for this prediction", expanded=False):
+            st.write(f"**Target:** {run_target or 'Unknown'}")
+            if run_epoch is not None:
+                st.write(f"**Initial epoch:** {Time(run_epoch, format='jd', scale='tdb').utc.isot} UTC")
+            st.write(f"**Engine:** {str(run_config.get('engine', 'unknown')).upper()}")
+            st.write(f"**Physics:** {run_config.get('physics_model', 'unknown')}")
+            st.write(f"**Integrator:** {run_config.get('integrator', 'unknown')}")
+            st.write(f"**Forecast:** {run_config.get('horizon_days', '—')} days")
+            st.write(f"**Output interval:** {run_config.get('output_step_days', '—')} days")
+            st.write(f"**Gravitational bodies:** {', '.join(run_config.get('perturbers', []))}")
+            st.write(f"**IAS15 tolerance:** {run_config.get('ias15_epsilon', '—')}")
 
     output = result.data
     target = _target_trajectory(output)
@@ -235,7 +254,15 @@ def export_download_bytes(report, exporter, suffix: str) -> bytes:
 with st.sidebar:
     st.markdown("<div class='sr-eyebrow'>Mission control</div>", unsafe_allow_html=True)
     st.header("Prediction target")
-    designation = st.text_input("Asteroid designation", value="99942", placeholder="e.g. 99942 or 2024 YR4", key="target_designation")
+    if "target_designation" not in st.session_state:
+        st.session_state["target_designation"] = "99942"
+
+    designation = st.text_input(
+        "Asteroid designation",
+        placeholder="e.g. 99942 or 2024 YR4",
+        key="target_designation",
+    )
+    designation = designation.strip()
     epoch_date = st.date_input("Initial epoch · UTC", value=datetime.now(timezone.utc).date(), key="prediction_epoch")
     epoch_jd = utc_to_jd_tdb(datetime.combine(epoch_date, time(0), tzinfo=timezone.utc))
     st.caption(f"JD TDB · {epoch_jd:.6f}")
@@ -258,6 +285,25 @@ with st.sidebar:
     integrator = st.selectbox("Integrator", options=("ias15",), key="prediction_integrator")
     horizon_days = st.number_input("Forecast horizon · days", min_value=1.0, max_value=36525.0, value=30.0, step=1.0, key="prediction_horizon")
     output_step_days = st.number_input("Output interval · days", min_value=0.01, max_value=30.0, value=0.25, step=0.25, key="prediction_step")
+    selected_perturbers = st.multiselect(
+        "Gravitational perturbers",
+        options=list(DEFAULT_PERTURBERS),
+        default=list(DEFAULT_PERTURBERS),
+        key="prediction_perturbers",
+        help="Select the massive Solar System bodies included by ASSIST/REBOUND. The Sun is required.",
+    )
+    ias15_epsilon = st.number_input(
+        "IAS15 accuracy · ε",
+        min_value=1e-14,
+        max_value=1e-6,
+        value=1e-9,
+        step=1e-10,
+        format="%.1e",
+        key="prediction_ias15_epsilon",
+        help="Smaller values request tighter IAS15 integration accuracy at increased computational cost.",
+    )
+    if "Sun" not in selected_perturbers:
+        st.error("The Sun is required as a gravitational perturber. Select Sun to enable predictions.")
 
     normalized_designation = designation.strip().casefold()
     non_grav = (0.0, 0.0, 0.0)
@@ -276,6 +322,8 @@ with st.sidebar:
         integrator=integrator,
         horizon_days=float(horizon_days),
         output_step_days=float(output_step_days),
+        perturbers=tuple(selected_perturbers),
+        ias15_epsilon=float(ias15_epsilon),
         physics_model=physics_model,
         engine=engine,
         non_gravitational_parameters=non_grav,
@@ -315,17 +363,26 @@ with page_overview:
             st.markdown("<div class='sr-eyebrow'>Mission overview</div>", unsafe_allow_html=True)
             st.markdown("## Predict an asteroid's path through the Solar System")
             st.markdown("Select a designation and epoch in Mission Control, choose the physics model, then run a numerical integration. Solar Radar will display the calculated state samples and make the same result available in the 3D Explorer and encounter analysis.")
-            if st.button("Generate prediction", type="primary", key="generate_prediction_overview", use_container_width=True):
+            if st.button(
+                "Generate prediction",
+                type="primary",
+                key="generate_prediction_overview",
+                use_container_width=True,
+                disabled=(not designation.strip() or "Sun" not in config.perturbers),
+            ):
                 _run_prediction(designation, epoch_jd, config, signature)
             st.caption("The prediction starts from a real JPL Horizons state vector. The trajectory is produced by the selected numerical engine.")
     with right:
         with st.container(border=True):
-            st.markdown("<div class='sr-eyebrow'>Current configuration</div>", unsafe_allow_html=True)
+            st.markdown("<div class='sr-eyebrow'>Selected inputs · live from Mission Control</div>", unsafe_allow_html=True)
             st.markdown(f"### {designation.strip() or 'No target selected'}")
+            st.caption("These values come directly from the editable controls in the left sidebar; changing a control updates this panel.")
             st.write(f"**Epoch:** {epoch_date.isoformat()} UTC")
             st.write(f"**Engine:** {'ASSIST' if engine == 'assist' else 'REBOUND'}")
             st.write(f"**Physics:** {'Newtonian + GR' if physics_model == 'gr_full' else 'Newtonian'}")
+            st.write(f"**Integrator:** {integrator.upper()} · IAS15 ε {ias15_epsilon:.1e}")
             st.write(f"**Forecast:** {horizon_days:g} days · {output_step_days:g}-day output")
+            st.write(f"**Perturbers ({len(config.perturbers)}):** {', '.join(config.perturbers)}")
 
     stored, is_current = _current_prediction(signature)
     if stored is None:
@@ -370,6 +427,8 @@ with page_predict:
 
 # ---------------- 3-D Explorer ----------------
 with page_3d:
+    st.subheader("3D Solar System Explorer")
+    st.caption("The display is translated to the Sun's starting position for a readable heliocentric view. The stored simulation states remain barycentric ecliptic J2000.")
     stored, is_current = _current_prediction(signature)
     view_left, view_right = st.columns([1, 2])
     with view_left:
@@ -380,11 +439,17 @@ with page_3d:
             help="Inner view focuses on the Sun through Mars. Full view includes every integrated perturber. Asteroid-centred translates the scene to the target's starting position.",
             key="trajectory_focus_mode",
         )
+        camera_label = st.selectbox(
+            "Camera angle",
+            options=("Oblique", "Top-down", "Edge-on", "Side view"),
+            index=0,
+            key="trajectory_camera_mode",
+        )
     with view_right:
         st.caption("Solid tracks are the actual integrated prediction samples. Faint dotted curves are osculating two-body orbit guides calculated from the initial state for visual context, not substitutes for the N-body forecast. Use the timeline to move through the prediction; marker sizes and vertical scale are exaggerated for readability.")
 
     if stored is None or not is_current or not stored.ok:
-        st.plotly_chart(visualization.trajectory_figure([], animate=False), use_container_width=True, config={"displaylogo": False, "scrollZoom": True})
+        st.plotly_chart(orbit_scene.trajectory_figure([], animate=False), use_container_width=True, config={"displaylogo": False, "scrollZoom": True})
         if stored is not None and not is_current:
             st.warning("The current settings differ from the last successful prediction. Run a new prediction to update this view.")
     else:
@@ -396,16 +461,33 @@ with page_3d:
             "Asteroid-centred": "target",
         }[focus_label]
         try:
-            fig = visualization.trajectory_figure(
+            fig = orbit_scene.trajectory_figure(
                 trajectories,
                 focus_mode=focus,
                 target_designation=designation,
                 animate=True,
+                camera_mode=camera_label.lower().replace(' ', '-'),
             )
-            st.plotly_chart(fig, use_container_width=True, config={"displaylogo": False, "scrollZoom": True, "responsive": True})
+            st.plotly_chart(
+                fig,
+                use_container_width=True,
+                config={
+                    "displaylogo": False,
+                    "scrollZoom": True,
+                    "responsive": True,
+                    "displayModeBar": True,
+                },
+            )
             target = _target_trajectory(output)
             if target is not None:
-                st.caption(f"Showing {len(trajectories)} integrated bodies · {len(target.times_jd_tdb):,} time samples · +{target.times_jd_tdb[-1] - target.times_jd_tdb[0]:.2f} days. Dotted curves are context-only osculating orbit guides; the solid asteroid track is the actual numerical integration.")
+                st.caption(
+                    f"Showing {len(trajectories)} integrated bodies · {len(target.times_jd_tdb):,} time samples · "
+                    f"+{target.times_jd_tdb[-1] - target.times_jd_tdb[0]:.2f} days. "
+                    "Bright solid lines are actual N-body integration samples; dotted/dashed loops are "
+                    "two-body osculating orbit guides for context. The scene is translated to the Sun's "
+                    "initial position for display; source states remain barycentric ecliptic J2000. "
+                    "Planet and Sun marker sizes are enlarged and are not to scale."
+                )
         except (TypeError, ValueError, AttributeError) as exc:
             st.error(f"Could not render the trajectory scene: {type(exc).__name__}: {exc}")
 
@@ -497,7 +579,7 @@ with page_backtest:
     default_date = min(epoch_date, today)
     left, right = st.columns(2)
     with left:
-        bt_designation = st.text_input("Asteroid designation", value=designation, key="bt_designation")
+        bt_designation = st.text_input("Backtest asteroid designation", value=designation, key="bt_designation")
         bt_date = st.date_input("Starting date · UTC", value=default_date, max_value=today, key="bt_start_date")
         bt_horizon = st.number_input("Backtest horizon · days", min_value=1.0, max_value=36525.0, value=30.0, step=1.0, key="bt_horizon")
     with right:
