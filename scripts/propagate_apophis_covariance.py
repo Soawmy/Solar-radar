@@ -15,9 +15,53 @@ from solar_radar.uncertainty import orbital_elements_to_cartesian
 
 BASE = Path.home() / ".cache" / "solar-radar-assist"
 SBDB_FILE = BASE / "sbdb" / "99942_covariance.json"
-EPHEM_DIR = BASE / "ephemeris"
-ASTEROID_FILE = EPHEM_DIR / "sb441-n16.bsp"
+EPHEM_DIR = Path(
+    os.environ.get("SOLAR_RADAR_ASSIST_EPHEMERIS_DIR", BASE / "ephemeris")
+).expanduser()
 WORKER = Path("scripts/assist_covariance_worker.py").resolve()
+
+
+def resolve_ephemeris_files(data):
+    """Resolve local ephemeris files from the JPL SBDB solution metadata."""
+    planetary_files = {
+        "DE440": "linux_p1550p2650.440",
+        "DE441": "linux_m13000p17000.441",
+    }
+    small_body_files = {
+        "SB441-N16": "sb441-n16.bsp",
+    }
+
+    planetary = str(data.get("planetary_ephemeris") or "").upper()
+    small_body = str(data.get("small_body_ephemeris") or "").upper()
+
+    if planetary not in planetary_files:
+        raise ValueError(
+            f"Unsupported or missing SBDB planetary ephemeris: {planetary!r}"
+        )
+    if small_body not in small_body_files:
+        raise ValueError(
+            f"Unsupported or missing SBDB small-body ephemeris: {small_body!r}"
+        )
+
+    planet_file = Path(
+        os.environ.get(
+            "SOLAR_RADAR_ASSIST_PLANET_FILE",
+            str(EPHEM_DIR / planetary_files[planetary]),
+        )
+    ).expanduser()
+
+    asteroid_file = Path(
+        os.environ.get(
+            "SOLAR_RADAR_ASSIST_ASTEROID_FILE",
+            str(EPHEM_DIR / small_body_files[small_body]),
+        )
+    ).expanduser()
+
+    for file in (planet_file, asteroid_file):
+        if not file.is_file():
+            raise FileNotFoundError(f"Missing ASSIST ephemeris: {file}")
+
+    return planet_file, asteroid_file
 
 
 def fetch_horizons_state(epoch):
@@ -39,6 +83,16 @@ def main():
         raise FileNotFoundError(f"Missing covariance file: {SBDB_FILE}")
 
     data = json.loads(SBDB_FILE.read_text())
+    planet_file, asteroid_file = resolve_ephemeris_files(data)
+
+    physics_model = os.environ.get(
+        "SOLAR_RADAR_ASSIST_PHYSICS_MODEL", "gr_full"
+    ).strip().lower()
+    if physics_model not in {"newtonian", "gr_full"}:
+        raise ValueError(
+            "SOLAR_RADAR_ASSIST_PHYSICS_MODEL must be "
+            "'newtonian' or 'gr_full'."
+        )
 
     labels = tuple(data["labels"])
     expected = ("e", "q", "tp", "node", "peri", "i", "A1", "A2")
@@ -95,13 +149,6 @@ def main():
     offsets = (0, 15, 30, 45, 60, 75, 90)
     target_epochs = [target_start + days for days in offsets]
 
-    planet_file = Path(
-        os.environ.get(
-            "SOLAR_RADAR_ASSIST_PLANET_FILE",
-            EPHEM_DIR / "linux_p1550p2650.440",
-        )
-    ).expanduser()
-
     request = {
         "target": "99942",
         "labels": list(labels),
@@ -110,8 +157,10 @@ def main():
         "covariance_matrix": data["covariance_matrix"],
         "A1": a1,
         "A2": a2,
+        "A3": 0.0,
+        "physics_model": physics_model,
         "planet_file": str(planet_file),
-        "asteroid_file": str(ASTEROID_FILE),
+        "asteroid_file": str(asteroid_file),
         "target_epochs_jd_tdb": target_epochs,
         "ias15_epsilon": 1e-10,
     }
@@ -142,7 +191,10 @@ def main():
     print("Prediction horizon: 90 days")
     print("A1:", a1)
     print("A2:", a2)
+    print("A3: 0.0")
+    print("Physics model:", physics_model)
     print("Planetary ephemeris:", planet_file)
+    print("Small-body ephemeris:", asteroid_file)
     print("SBDB planetary ephemeris:", data["planetary_ephemeris"])
 
     if (
@@ -176,6 +228,8 @@ def main():
 
     result = json.loads(completed.stdout)
 
+    print("Worker physics model:", result["physics_model"])
+    print("Active forces:", result["active_forces"])
     print("\n========== PROPAGATED UNCERTAINTY ==========")
 
     for item in result["results"]:

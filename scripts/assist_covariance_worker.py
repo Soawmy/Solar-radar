@@ -73,7 +73,13 @@ def run(request):
 
     a1 = float(request["A1"])
     a2 = float(request["A2"])
-    a3 = 0.0
+    a3 = float(request.get("A3", 0.0))
+
+    physics_model = str(request.get("physics_model", "gr_full")).lower()
+    if physics_model not in {"newtonian", "gr_full"}:
+        raise ValueError(
+            "physics_model must be 'newtonian' or 'gr_full'."
+        )
 
     # Convert SBDB's heliocentric ecliptic elements to Cartesian state.
     state_ecliptic = orbital_elements_to_cartesian(
@@ -129,6 +135,12 @@ def run(request):
 
     extras = assist.Extras(sim, ephem)
     extras.gr_eih_sources = 11
+
+    # Keep the force selection consistent with the nominal ASSIST worker.
+    forces = list(extras.forces)
+    if physics_model == "newtonian" and "GR_EIH" in forces:
+        forces.remove("GR_EIH")
+        extras.forces = forces
 
     # ASSIST particle_params order:
     # [real particle parameters, variation 0 parameters, ..., variation 7]
@@ -208,6 +220,7 @@ def run(request):
 
     return {
         "engine": "ASSIST",
+        "physics_model": physics_model,
         "target": "99942",
         "covariance_epoch_jd_tdb": covariance_epoch,
         "planetary_ephemeris": str(planet_file),

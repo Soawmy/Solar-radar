@@ -175,3 +175,44 @@ def test_adapter_rejects_missing_python(monkeypatch):
 
     assert result.status is Status.ERROR
     assert "environment not found" in result.message
+
+
+
+def test_assist_worker_inherits_ephemeris_overrides(monkeypatch, tmp_path):
+    python = tmp_path / "venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.touch()
+
+    site_packages = tmp_path / "site-packages"
+    site_packages.mkdir()
+
+    monkeypatch.setenv("SOLAR_RADAR_ASSIST_PYTHON", str(python))
+    monkeypatch.setenv("SOLAR_RADAR_ASSIST_SITE_PACKAGES", str(site_packages))
+    monkeypatch.setenv("SOLAR_RADAR_ASSIST_PLANET_FILE", "/ephemeris/de441.441")
+    monkeypatch.setenv("SOLAR_RADAR_ASSIST_ASTEROID_FILE", "/ephemeris/sb441-n16.bsp")
+
+    captured = {}
+
+    def fake_run(*args, **kwargs):
+        captured["env"] = kwargs["env"]
+        return SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps(fake_response()),
+            stderr="",
+        )
+
+    monkeypatch.setattr(assist_engine.subprocess, "run", fake_run)
+
+    result = assist_engine.run_assist_simulation(
+        [],
+        [make_state()],
+        SimulationConfig(engine="assist", horizon_days=1.0),
+    )
+
+    assert result.status is Status.OK
+    assert captured["env"]["SOLAR_RADAR_ASSIST_PLANET_FILE"] == (
+        "/ephemeris/de441.441"
+    )
+    assert captured["env"]["SOLAR_RADAR_ASSIST_ASTEROID_FILE"] == (
+        "/ephemeris/sb441-n16.bsp"
+    )

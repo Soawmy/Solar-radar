@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import sys
 import traceback
 from pathlib import Path
@@ -56,11 +57,25 @@ def run(request: dict) -> dict:
     base = Path.home() / ".cache" / "solar-radar-assist"
     ephem_dir = Path(
         request.get("ephemeris_directory")
+        or os.environ.get("SOLAR_RADAR_ASSIST_EPHEMERIS_DIR")
         or base / "ephemeris"
-    )
+    ).expanduser()
 
-    planet_file = ephem_dir / "linux_p1550p2650.440"
-    asteroid_file = ephem_dir / "sb441-n16.bsp"
+    # Environment overrides let the nominal and covariance workers use
+    # the same JPL planetary and small-body ephemeris files.
+    planet_file = Path(
+        os.environ.get(
+            "SOLAR_RADAR_ASSIST_PLANET_FILE",
+            str(ephem_dir / "linux_p1550p2650.440"),
+        )
+    ).expanduser()
+
+    asteroid_file = Path(
+        os.environ.get(
+            "SOLAR_RADAR_ASSIST_ASTEROID_FILE",
+            str(ephem_dir / "sb441-n16.bsp"),
+        )
+    ).expanduser()
 
     for file in (planet_file, asteroid_file):
         if not file.is_file():
@@ -84,10 +99,40 @@ def run(request: dict) -> dict:
     sim = rebound.Simulation()
     sim.t = t0
 
-    # ASSIST uses barycentric equatorial coordinates.
+    # Ordinary Solar Radar predictions supply barycentric ecliptic states.
+    # Historical MPC orbital elements are heliocentric ecliptic states.
+    # Convert those by rotating to equatorial coordinates and adding the
+    # Sun's barycentric state from the same JPL ephemeris and epoch.
+    state_origin = str(
+        request.get("state_origin", "barycentric")
+    ).strip().lower()
+
+    if state_origin not in {"barycentric", "heliocentric"}:
+        raise ValueError(
+            "state_origin must be 'barycentric' or 'heliocentric'."
+        )
+
+    sun_position = None
+    sun_velocity = None
+
+    if state_origin == "heliocentric":
+        sun = ephem.get_particle("Sun", t0)
+        sun_position = np.array([sun.x, sun.y, sun.z], dtype=float)
+        sun_velocity = np.array([sun.vx, sun.vy, sun.vz], dtype=float)
+
     for body in bodies:
-        position = ecliptic_to_equatorial(body["position_au"])
-        velocity = ecliptic_to_equatorial(body["velocity_au_per_day"])
+        position = np.asarray(
+            ecliptic_to_equatorial(body["position_au"]),
+            dtype=float,
+        )
+        velocity = np.asarray(
+            ecliptic_to_equatorial(body["velocity_au_per_day"]),
+            dtype=float,
+        )
+
+        if state_origin == "heliocentric":
+            position += sun_position
+            velocity += sun_velocity
 
         sim.add(
             x=position[0],

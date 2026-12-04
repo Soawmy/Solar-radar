@@ -13,6 +13,9 @@ from pathlib import Path
 import tempfile
 
 import pandas as pd
+import json
+from pathlib import Path
+
 import streamlit as st
 
 from solar_radar import (
@@ -107,6 +110,46 @@ with st.sidebar:
         key="main_prediction_engine",
     )
 
+    # Load fitted Marsden parameters only for Apophis and only in ASSIST.
+    normalized_designation = designation.strip().casefold()
+    is_apophis = normalized_designation in {"99942", "apophis"}
+
+    non_gravitational_parameters = (0.0, 0.0, 0.0)
+    fitted_parameters_loaded = False
+
+    if is_apophis and engine == "assist":
+        cached_sbdb = (
+            Path.home()
+            / ".cache"
+            / "solar-radar-assist"
+            / "sbdb"
+            / "99942_covariance.json"
+        )
+
+        if cached_sbdb.is_file():
+            try:
+                cached_data = json.loads(cached_sbdb.read_text())
+                fitted = {}
+
+                for item in cached_data.get("model_parameters", []):
+                    if not isinstance(item, dict):
+                        continue
+
+                    name = str(item.get("name", "")).upper()
+                    if name in {"A1", "A2", "A3"}:
+                        fitted[name] = float(item["value"])
+
+                if "A1" in fitted and "A2" in fitted:
+                    non_gravitational_parameters = (
+                        fitted["A1"],
+                        fitted["A2"],
+                        fitted.get("A3", 0.0),
+                    )
+                    fitted_parameters_loaded = True
+
+            except (OSError, ValueError, TypeError, KeyError):
+                fitted_parameters_loaded = False
+
     config = SimulationConfig(
         integrator=st.selectbox("Integrator", INTEGRATORS),
         horizon_days=st.number_input(
@@ -117,7 +160,26 @@ with st.sidebar:
         ),
         physics_model=physics_model,
         engine=engine,
+        non_gravitational_parameters=non_gravitational_parameters,
     )
+
+    if is_apophis:
+        if engine == "assist" and fitted_parameters_loaded:
+            a1, a2, a3 = non_gravitational_parameters
+            st.caption(
+                "Apophis SBDB fitted parameters active: "
+                f"A1={a1:.6e}, A2={a2:.6e}, A3={a3:.6e} AU/day²"
+            )
+        elif engine == "assist":
+            st.warning(
+                "Apophis SBDB fitted A1/A2 parameters were not loaded. "
+                "ASSIST will use zero non-gravitational parameters."
+            )
+        else:
+            st.caption(
+                "Apophis fitted A1/A2 parameters are not applied "
+                "while REBOUND is selected."
+            )
 
     st.header("Data sources")
     for ep in ENDPOINTS.values():
@@ -129,7 +191,7 @@ prediction_result: Result | None = st.session_state.get("prediction")
 st.title("🛰️ Solar Radar")
 st.caption(f"v{__version__} · {PHASE} · units {UNITS} · {FRAME} · {TIME_SCALE}")
 
-tabs = st.tabs(["New objects", "Orbit & state", "Simulation", "Encounters", "3D view", "Backtesting", "System"])
+tabs = st.tabs(["New objects", "Orbit & state", "Simulation", "Encounters", "3D view", "Backtesting", "System", "Uncertainty"])
 
 with tabs[0]:
     st.subheader("Newly reported objects")
@@ -535,3 +597,150 @@ with tabs[6]:
                  hide_index=True, width="stretch")
     st.subheader("Endpoints")
     st.dataframe(pd.DataFrame([asdict(e) for e in ENDPOINTS.values()]), hide_index=True, width="stretch")
+
+
+
+with tabs[7]:
+    st.subheader("Position uncertainty")
+
+    selected_target = designation.strip().casefold()
+
+    if selected_target not in {"99942", "apophis"}:
+        st.info(
+            "The currently available covariance report is for Apophis "
+            "(99942). Enter 99942 or Apophis in the target field to view it."
+        )
+    else:
+        report_path = (
+            Path.home()
+            / ".cache"
+            / "solar-radar-assist"
+            / "apophis_uncertainty_90d.json"
+        )
+
+        if not report_path.is_file():
+            st.warning(
+                "No saved Apophis covariance report was found. "
+                "Run the covariance propagation workflow first."
+            )
+        else:
+            try:
+                uncertainty_report = json.loads(report_path.read_text())
+
+                if str(uncertainty_report.get("target")) != "99942":
+                    raise ValueError(
+                        "The saved covariance report is not for Apophis."
+                    )
+
+                results = uncertainty_report.get("results", [])
+                if not results:
+                    raise ValueError(
+                        "The covariance report contains no forecast samples."
+                    )
+
+                first_epoch = float(results[0]["epoch_jd_tdb"])
+                first_covariance_day = float(
+                    results[0]["days_since_covariance_epoch"]
+                )
+
+                days_from_start = [
+                    float(item["days_since_covariance_epoch"])
+                    - first_covariance_day
+                    for item in results
+                ]
+
+                st.caption(
+                    "Saved ASSIST covariance forecast for Apophis. "
+                    f"Model: {uncertainty_report.get('physics_model', 'unknown')}. "
+                    f"Start epoch: JD TDB {first_epoch:.8f}."
+                )
+
+                st.info(
+                    "This is a separate stored covariance run. Its epoch and "
+                    "mean trajectory are not automatically overlaid on the "
+                    "currently selected prediction."
+                )
+
+                selected_index = st.selectbox(
+                    "Forecast step",
+                    options=list(range(len(results))),
+                    format_func=lambda index: (
+                        f"+{days_from_start[index]:.0f} days"
+                    ),
+                    key="uncertainty_forecast_index",
+                )
+
+                selected_result = results[selected_index]
+                axes = selected_result["uncertainty"][
+                    "principal_axes_1sigma_km"
+                ]
+
+                metric_columns = st.columns(3)
+                metric_columns[0].metric(
+                    "Largest 1σ axis",
+                    f"{float(axes[0]):.3f} km",
+                )
+                metric_columns[1].metric(
+                    "Middle 1σ axis",
+                    f"{float(axes[1]):.3f} km",
+                )
+                metric_columns[2].metric(
+                    "Smallest 1σ axis",
+                    f"{float(axes[2]):.3f} km",
+                )
+
+                st.markdown("#### 3D position uncertainty")
+                st.plotly_chart(
+                    visualization.uncertainty_figure(
+                        uncertainty_report,
+                        selected_index,
+                    ),
+                    width="stretch",
+                )
+
+                st.markdown("#### Uncertainty over the forecast")
+                st.plotly_chart(
+                    visualization.uncertainty_growth_figure(
+                        uncertainty_report
+                    ),
+                    width="stretch",
+                )
+
+                with st.expander("Covariance model details"):
+                    st.json(
+                        {
+                            "engine": uncertainty_report.get("engine"),
+                            "physics_model": uncertainty_report.get(
+                                "physics_model"
+                            ),
+                            "planetary_ephemeris": Path(
+                                uncertainty_report.get(
+                                    "planetary_ephemeris", ""
+                                )
+                            ).name,
+                            "small_body_ephemeris": Path(
+                                uncertainty_report.get(
+                                    "asteroid_ephemeris", ""
+                                )
+                            ).name,
+                            "active_forces": uncertainty_report.get(
+                                "active_forces"
+                            ),
+                            "variational_parameters": uncertainty_report.get(
+                                "variational_parameters"
+                            ),
+                        },
+                        expanded=False,
+                    )
+
+            except (
+                OSError,
+                json.JSONDecodeError,
+                KeyError,
+                TypeError,
+                ValueError,
+            ) as exc:
+                st.error(
+                    "Could not display the uncertainty report: "
+                    f"{type(exc).__name__}: {exc}"
+                )
