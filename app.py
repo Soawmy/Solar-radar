@@ -19,6 +19,12 @@ from solar_radar.models import Result, SimulationConfig, Status
 from solar_radar.sources import nasa
 from solar_radar.timescales import utc_to_jd_tdb
 from solar_radar import orbit_scene
+from solar_radar.limits import (
+    MAX_BACKTEST_CHECKPOINTS,
+    MAX_OUTPUT_SAMPLES,
+    build_backtest_checkpoint_days,
+    output_sample_count,
+)
 
 
 st.set_page_config(
@@ -172,7 +178,14 @@ def _render_prediction_results(result: Result) -> None:
             st.write(f"**Integrator:** {run_config.get('integrator', 'unknown')}")
             st.write(f"**Forecast:** {run_config.get('horizon_days', '—')} days")
             st.write(f"**Output interval:** {run_config.get('output_step_days', '—')} days")
-            st.write(f"**Gravitational bodies:** {', '.join(run_config.get('perturbers', []))}")
+            if run_config.get("engine") == "assist":
+                st.write(f"**ASSIST reference tracks:** {', '.join(run_config.get('perturbers', []))}")
+                st.caption(
+                    "These are the ephemeris tracks returned for display; ASSIST's built-in "
+                    "force model is not limited to this selection."
+                )
+            else:
+                st.write(f"**REBOUND integrated perturbers:** {', '.join(run_config.get('perturbers', []))}")
             st.write(f"**IAS15 tolerance:** {run_config.get('ias15_epsilon', '—')}")
 
     output = result.data
@@ -277,18 +290,47 @@ with st.sidebar:
     physics_model = st.selectbox(
         "Physics model",
         options=("gr_full", "newtonian"),
-        format_func=lambda value: "Newtonian + General Relativity" if value == "gr_full" else "Newtonian gravity",
+        format_func=(
+            (lambda value: "Newtonian + EIH relativity" if value == "gr_full" else "Newtonian · EIH disabled")
+            if engine == "assist"
+            else (lambda value: "Newtonian + REBOUNDx gr_full" if value == "gr_full" else "Newtonian point-mass gravity")
+        ),
         key="prediction_physics",
     )
+    if engine == "assist":
+        st.caption(
+            "ASSIST keeps its standard ephemeris force terms active. The Newtonian setting "
+            "disables only GR_EIH; the relativistic setting enables EIH corrections for "
+            "the Sun, planets and Moon."
+        )
+    else:
+        st.caption(
+            "REBOUND integrates the selected massive bodies as point-mass perturbers. "
+            "The relativistic option adds REBOUNDx gr_full."
+        )
     integrator = st.selectbox("Integrator", options=("ias15",), key="prediction_integrator")
     horizon_days = st.number_input("Forecast horizon · days", min_value=1.0, max_value=36525.0, value=30.0, step=1.0, key="prediction_horizon")
     output_step_days = st.number_input("Output interval · days", min_value=0.01, max_value=30.0, value=0.25, step=0.25, key="prediction_step")
+    if engine == "assist":
+        perturber_control_label = "ASSIST reference-body tracks"
+        perturber_control_help = (
+            "Chooses which JPL ephemeris body tracks Solar Radar retrieves and displays. "
+            "It does not switch ASSIST force sources on or off: ASSIST's force model uses "
+            "the Sun, Moon, planets and 16 massive asteroids, plus its configured force terms. "
+            "Keep Sun selected for a plotted Sun-distance series."
+        )
+    else:
+        perturber_control_label = "REBOUND gravitational perturbers"
+        perturber_control_help = (
+            "Selects the massive Solar System bodies integrated as gravitational sources by REBOUND. "
+            "The Sun is required."
+        )
     selected_perturbers = st.multiselect(
-        "Gravitational perturbers",
+        perturber_control_label,
         options=list(DEFAULT_PERTURBERS),
         default=list(DEFAULT_PERTURBERS),
         key="prediction_perturbers",
-        help="Select the massive Solar System bodies included by ASSIST/REBOUND. The Sun is required.",
+        help=perturber_control_help,
     )
     ias15_epsilon = st.number_input(
         "IAS15 accuracy · ε",
@@ -301,7 +343,10 @@ with st.sidebar:
         help="Smaller values request tighter IAS15 integration accuracy at increased computational cost.",
     )
     if "Sun" not in selected_perturbers:
-        st.error("The Sun is required as a gravitational perturber. Select Sun to enable predictions.")
+        if engine == "assist":
+            st.error("Select Sun to retrieve its reference track and calculate distance from the Sun.")
+        else:
+            st.error("The Sun is required as a REBOUND gravitational perturber. Select Sun to enable predictions.")
 
     normalized_designation = designation.strip().casefold()
     non_grav = (0.0, 0.0, 0.0)
@@ -326,6 +371,20 @@ with st.sidebar:
         engine=engine,
         non_gravitational_parameters=non_grav,
     )
+    try:
+        requested_prediction_samples = output_sample_count(
+            config.horizon_days, config.output_step_days
+        )
+        prediction_limit_error = None
+    except ValueError as exc:
+        requested_prediction_samples = None
+        prediction_limit_error = str(exc)
+        st.error(prediction_limit_error)
+    if prediction_limit_error is None:
+        st.caption(
+            f"Requested output samples: {requested_prediction_samples:,} "
+            f"(limit {MAX_OUTPUT_SAMPLES:,})."
+        )
     if normalized_designation in {"99942", "apophis"}:
         if any(value != 0.0 for value in non_grav):
             st.success("Apophis fitted A1/A2 parameters loaded from cached SBDB metadata.")
@@ -366,7 +425,11 @@ with page_overview:
                 type="primary",
                 key="generate_prediction_overview",
                 use_container_width=True,
-                disabled=(not designation.strip() or "Sun" not in config.perturbers),
+                disabled=(
+                    not designation.strip()
+                    or "Sun" not in config.perturbers
+                    or prediction_limit_error is not None
+                ),
             ):
                 _run_prediction(designation, epoch_jd, config, signature)
             st.caption("The prediction starts from a real JPL Horizons state vector. The trajectory is produced by the selected numerical engine.")
@@ -380,7 +443,10 @@ with page_overview:
             st.write(f"**Physics:** {'Newtonian + GR' if physics_model == 'gr_full' else 'Newtonian'}")
             st.write(f"**Integrator:** {integrator.upper()} · IAS15 ε {ias15_epsilon:.1e}")
             st.write(f"**Forecast:** {horizon_days:g} days · {output_step_days:g}-day output")
-            st.write(f"**Perturbers ({len(config.perturbers)}):** {', '.join(config.perturbers)}")
+            if config.engine == "assist":
+                st.write(f"**ASSIST reference tracks ({len(config.perturbers)}):** {', '.join(config.perturbers)}")
+            else:
+                st.write(f"**REBOUND gravitational perturbers ({len(config.perturbers)}):** {', '.join(config.perturbers)}")
 
     stored, is_current = _current_prediction(signature)
     if stored is None:
@@ -584,16 +650,25 @@ with page_backtest:
         bt_step = st.number_input("Simulation output interval · days", min_value=0.01, max_value=365.0, value=0.25, step=0.25, key="bt_step")
         bt_checkpoint = st.number_input("JPL comparison interval · days", min_value=0.25, max_value=36525.0, value=5.0, step=1.0, key="bt_checkpoint")
         bt_physics = st.selectbox("Backtest physics", options=("newtonian", "gr_full"), format_func=lambda value: "Newtonian gravity" if value == "newtonian" else "Newtonian + General Relativity", key="bt_physics")
-    checkpoints = []
-    next_day = float(bt_checkpoint)
-    while next_day < float(bt_horizon) - 1e-9:
-        checkpoints.append(round(next_day, 10))
-        next_day += float(bt_checkpoint)
-    if not checkpoints or abs(checkpoints[-1] - float(bt_horizon)) > 1e-9:
-        checkpoints.append(float(bt_horizon))
-    bt_signature = (bt_designation.strip(), bt_date.isoformat(), float(bt_horizon), float(bt_step), tuple(checkpoints), bt_physics)
+    backtest_input_error = None
+    try:
+        # Fail before allocating a large checkpoint list or starting JPL requests.
+        output_sample_count(float(bt_horizon), float(bt_step))
+        checkpoints = list(
+            build_backtest_checkpoint_days(float(bt_horizon), float(bt_checkpoint))
+        )
+    except ValueError as exc:
+        checkpoints = []
+        backtest_input_error = str(exc)
+        st.warning(f"Backtest cannot run: {backtest_input_error}")
+    bt_signature = (bt_designation.strip(), bt_date.isoformat(), float(bt_horizon), float(bt_step), tuple(checkpoints), bt_physics, backtest_input_error)
 
-    if st.button("Run historical backtest", type="primary", key="run_historical_backtest"):
+    if st.button(
+        "Run historical backtest",
+        type="primary",
+        key="run_historical_backtest",
+        disabled=backtest_input_error is not None or not bt_designation.strip(),
+    ):
         if not bt_designation.strip():
             bt_result = Result(Status.ERROR, "Historical backtesting", "Enter an asteroid designation first.")
         else:

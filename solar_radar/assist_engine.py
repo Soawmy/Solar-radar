@@ -214,8 +214,9 @@ def run_assist_simulation(
             SOURCE,
             (
                 f"ASSIST integrated {len(bodies)} target body/bodies for "
-                f"{config.horizon_days} days using "
-                f"{config.physics_model} physics."
+                f"{config.horizon_days} days using {config.physics_model} physics. "
+                "The configured body list controls returned ephemeris tracks, not ASSIST's "
+                "built-in gravitational force sources."
             ),
             data=output,
         )

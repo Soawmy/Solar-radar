@@ -16,6 +16,7 @@ import assist
 import numpy as np
 import rebound
 
+from solar_radar.limits import build_output_offsets
 from solar_radar.coordinates import (
     ecliptic_to_equatorial,
     equatorial_to_ecliptic,
@@ -23,23 +24,8 @@ from solar_radar.coordinates import (
 
 
 def build_offsets(horizon: float, step: float) -> list[float]:
-    if not math.isfinite(horizon) or not math.isfinite(step):
-        raise ValueError("Prediction horizon and output step must be finite.")
-    if horizon <= 0 or step <= 0:
-        raise ValueError("Prediction horizon and output step must be positive.")
-
-    full_steps = int(math.floor(horizon / step + 1e-12))
-    offsets = [i * step for i in range(full_steps + 1)]
-
-    if not math.isclose(offsets[-1], horizon, rel_tol=0.0, abs_tol=1e-12):
-        offsets.append(horizon)
-    else:
-        offsets[-1] = horizon
-
-    if len(offsets) > 250_000:
-        raise ValueError("Requested prediction contains too many output samples.")
-
-    return offsets
+    """Compatibility wrapper around the shared pre-allocation sample guard."""
+    return build_output_offsets(horizon, step)
 
 
 def particle_state(particle):

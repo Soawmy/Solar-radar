@@ -79,7 +79,7 @@ def test_predict_page_is_results_only_and_has_no_second_prediction_action():
 def test_mission_control_exposes_editable_perturbers_and_integrator_accuracy():
     at = AppTest.from_file(APP, default_timeout=60).run()
     assert not at.exception
-    assert any(widget.label == "Gravitational perturbers" for widget in at.multiselect)
+    assert any(widget.label == "ASSIST reference-body tracks" for widget in at.multiselect)
     assert any(widget.label == "IAS15 accuracy · ε" for widget in at.number_input)
     markdown = "\n".join(item.value for item in at.markdown)
     assert "Selected inputs · live from Mission Control" in markdown
@@ -100,7 +100,7 @@ def test_prediction_uses_current_mission_control_widget_values(monkeypatch):
     next(widget for widget in at.text_input if widget.key == "mission_control_target_v2").set_value("2024 YR4")
     next(widget for widget in at.number_input if widget.label == "Forecast horizon · days").set_value(45.0)
     next(widget for widget in at.number_input if widget.label == "Output interval · days").set_value(0.5)
-    next(widget for widget in at.multiselect if widget.label == "Gravitational perturbers").set_value(["Sun", "Earth", "Jupiter"])
+    next(widget for widget in at.multiselect if widget.label == "ASSIST reference-body tracks").set_value(["Sun", "Earth", "Jupiter"])
     next(widget for widget in at.number_input if widget.label == "IAS15 accuracy · ε").set_value(1e-10)
     next(widget for widget in at.selectbox if widget.label == "Prediction engine").set_value("rebound")
     at.run()
@@ -122,3 +122,11 @@ def test_new_session_does_not_silently_select_apophis():
     assert not at.exception
     target = next(widget for widget in at.text_input if widget.key == "mission_control_target_v2")
     assert target.value == ""
+
+
+def test_mission_control_label_changes_when_rebound_is_selected():
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    next(widget for widget in at.selectbox if widget.label == "Prediction engine").set_value("rebound")
+    at.run()
+    assert not at.exception
+    assert any(widget.label == "REBOUND gravitational perturbers" for widget in at.multiselect)

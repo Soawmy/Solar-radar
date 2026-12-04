@@ -22,6 +22,7 @@ from solar_radar.models import (
     Status,
     Trajectory,
 )
+from solar_radar.limits import build_output_offsets
 
 SOURCE = "REBOUND N-body"
 
@@ -29,7 +30,6 @@ MASS_NAMES = {
     name.casefold(): name for name in REBOUND_MASSES_MSUN
 }
 
-MAX_OUTPUT_SAMPLES = 250_000
 EPOCH_TOLERANCE_DAYS = 1e-8
 
 
@@ -200,24 +200,11 @@ def run_simulation(
 
         target_data.append((designation, position, velocity))
 
-    # Construct output times. Include the starting epoch and exact final time.
-    full_steps = int(math.floor(horizon / output_step + 1e-12))
-
-    offsets = [
-        i * output_step
-        for i in range(full_steps + 1)
-    ]
-
-    if not math.isclose(offsets[-1], horizon, rel_tol=0.0, abs_tol=1e-12):
-        offsets.append(horizon)
-    else:
-        offsets[-1] = horizon
-
-    if len(offsets) > MAX_OUTPUT_SAMPLES:
-        return _error(
-            f"Requested {len(offsets)} output samples. "
-            f"The current limit is {MAX_OUTPUT_SAMPLES}."
-        )
+    # Check the sample count before allocating the output-time list.
+    try:
+        offsets = build_output_offsets(horizon, output_step)
+    except ValueError as exc:
+        return _error(str(exc))
 
     try:
         # Initialize REBOUND with the specified physical units.

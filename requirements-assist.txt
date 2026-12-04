@@ -1,0 +1,5 @@
+# Direct dependencies captured from the working isolated ASSIST environment.
+# Python version observed: 3.12.3
+assist==1.2.3
+rebound==4.6.0
+numpy==2.5.5

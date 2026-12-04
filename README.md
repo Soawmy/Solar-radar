@@ -17,6 +17,9 @@ Solar Radar is a Python/Streamlit application for physics-based small-body traje
 
 ## Important scientific limitations
 
+- **ASSIST and REBOUND have different perturber controls.** In REBOUND, the selected list determines the massive bodies integrated as gravitational sources. In ASSIST, the force model uses its own JPL ephemeris-based Sun, Moon, planets and 16 massive asteroids; the Solar Radar list only chooses which reference-body tracks are returned for display.
+- **ASSIST physics labels are specific to its force model.** Its Newtonian setting removes the `GR_EIH` contribution only; the other configured ASSIST force terms remain active. The relativistic setting enables EIH corrections with the configured Sun/planet/Moon sources. Non-gravitational terms have no effect when the particle parameters are zero.
+- **Resource guards:** each prediction is limited to 250,000 output samples, and each historical backtest is limited to 50 JPL comparison checkpoints. Requests above either limit are rejected before large output lists are allocated or checkpoint API requests begin.
 - The bright solid trajectory is the engine's integrated output over the configured horizon. A 30-day run is not a complete orbital revolution.
 - Dotted orbit guides are instantaneous two-body approximations from the initial state, not the numerical N-body prediction.
 - JPL CAD is an independent catalogue reference. Its records are not a point-by-point validation of the local integrated trajectory.
@@ -39,7 +42,7 @@ ASSIST runs in a separate Python environment. The adapter looks by default for:
 ~/.venvs/solar-radar-assist/bin/python
 ```
 
-Set `SOLAR_RADAR_ASSIST_PYTHON` if your ASSIST interpreter is elsewhere. The worker also requires the local JPL planetary and small-body ephemerides. Keep those large ephemeris files outside Git.
+Install its direct dependencies from `requirements-assist.txt`; when available, use `requirements-assist.lock.txt` to reproduce the captured environment. See `ASSIST_ENVIRONMENT.md`. Set `SOLAR_RADAR_ASSIST_PYTHON` if your ASSIST interpreter is elsewhere. The worker also requires the local JPL planetary and small-body ephemerides. Keep those large ephemeris files outside Git.
 
 ## Tests
 

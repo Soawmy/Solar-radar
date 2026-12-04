@@ -16,6 +16,7 @@ from solar_radar.models import (
     Status,
     Trajectory,
 )
+from solar_radar.limits import MAX_BACKTEST_CHECKPOINTS
 
 SOURCE = "Historical backtesting"
 
@@ -284,8 +285,17 @@ def run_backtest(
     if isinstance(checkpoint_days, (str, bytes)):
         return _error("Checkpoint days must be a sequence of numbers.")
 
+    # Consume at most the configured cap. This also protects against very
+    # large or unbounded generators before any JPL network requests begin.
+    raw_checkpoints = []
     try:
-        raw_checkpoints = list(checkpoint_days)
+        for index, value in enumerate(checkpoint_days, start=1):
+            if index > MAX_BACKTEST_CHECKPOINTS:
+                return _error(
+                    f"Requested more than {MAX_BACKTEST_CHECKPOINTS} JPL comparison "
+                    "checkpoints; increase the comparison interval or shorten the horizon."
+                )
+            raw_checkpoints.append(value)
     except TypeError:
         return _error("Checkpoint days must be an iterable of numbers.")
 

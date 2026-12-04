@@ -1,0 +1,6 @@
+# Full pip freeze from the isolated ASSIST environment at V1 closeout.
+# Python version observed: 3.12.3
+assist==1.2.3
+numpy==2.5.5
+pip==26.3
+rebound==4.6.0
