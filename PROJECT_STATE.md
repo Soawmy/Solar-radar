@@ -1,65 +1,54 @@
 # PROJECT_STATE: Solar Radar
 
-> The single source of truth for where the project stands. Update it at the end of every work session. Paste it into a new AI session first.
+**Current status:** V0.2.0 scientific preview; main prediction workflow is wired into the Streamlit UI.
+**Last updated:** 2026-12-04
+**Current branch:** `feature/jpl-horizons`
 
-**Current phase:** 0 (scaffold) ✅ complete
-**Last updated:** 2026-11-27
-**Version:** 0.0.1
+## Product objective
 
-## Hard rules (never break)
-1. No fake, sample or placeholder data in the app. Unimplemented work returns `Result.not_implemented(...)`. "Nothing found" returns `Result.empty(...)`.
-2. No AI or ML orbit prediction. Trajectories come only from REBOUND integration.
-3. No paid APIs and no API keys. Requests only (no astroquery).
-4. Single Python app: Streamlit. No React, Node or FastAPI.
-5. Every public function returns a `Result[T]` (`solar_radar/models.py`).
-6. Every number keeps its source (the `source` field on each model).
+A no-paid-API, physics-based asteroid trajectory application. JPL Horizons supplies an initial state; ASSIST or REBOUND performs the numerical propagation; Plotly displays the computed trajectory and its context. No AI/ML-generated positions are permitted.
 
-## Physical conventions (decided)
-| Item | Value |
+## Implemented
+
+- [x] JPL Horizons barycentric target-state retrieval at a selected TDB epoch.
+- [x] ASSIST isolated Python worker adapter and REBOUND simulation engine.
+- [x] Newtonian and configured GR physics paths.
+- [x] Prediction pipeline from Horizons state to a `SimulationOutput` containing target and perturber trajectories.
+- [x] Local closest-approach search on sampled trajectories.
+- [x] Interactive 3-D scene with inner/full/target-centred focus, actual integrated tracks, time slider, and explicitly labelled two-body osculating context guides.
+- [x] Prediction output summary, initial/mid/final state preview, distance chart, and full target-trajectory CSV export.
+- [x] JPL CAD API reference lookup, kept separate from local encounter results.
+- [x] Backtesting framework and stored Apophis covariance research display.
+- [x] V5 Apophis historical source audit and compact DOU orbit parser/catalogue.
+
+## Not yet implemented / not release claims
+
+- [ ] MPC NEOCP/PCCP live discovery feeds.
+- [ ] MPC orbit fallback for bodies not resolvable by Horizons.
+- [ ] JPL Scout integration.
+- [ ] JPL SBDB orbit-element and covariance retrieval as a general per-target workflow.
+- [ ] Live covariance propagation automatically coupled to every current prediction.
+- [ ] Independent chronological blind validation using historically available observations only.
+
+## Physical and data conventions
+
+| Item | Convention |
 |---|---|
-| Units | AU, day, Msun (`sim.units`; G = 2.959122e-4 checked on REBOUND 5.2.3) |
-| Frame | Solar System Barycentric, ecliptic J2000 (Horizons `CENTER='@0'`, `REF_PLANE='ECLIPTIC'`) |
-| Time | JD in TDB (`timescales.utc_to_jd_tdb`) |
-| Elements | Perihelion-based (q, e, i, Ω, ω, Tp): these work for comets with e ≥ 1 |
-| Default integrator | IAS15. Also available: TRACE, MERCURIUS, WHFast (all four checked on REBOUND 5.2.3) |
-| Default perturbers | Sun, 8 planets, Moon |
+| Units | AU, day, solar mass |
+| Reference frame | Solar System barycentric, ecliptic J2000 |
+| Time | JD TDB for integration |
+| Main integrator | IAS15 |
+| Initial state | JPL Horizons vector at selected epoch |
+| Prediction | ASSIST or REBOUND numerical integration |
 
-## Done in Phase 0
-- [x] Folder structure, exact pins tested on Python 3.11
-- [x] `Result` envelope + data models (SmallBody, OrbitalElements, StateVector, SimulationConfig, Trajectory, Encounter)
-- [x] Module stubs with final signatures: mpc, nasa, orbits, horizons, simulation, prediction, encounters
-- [x] Prediction pipeline logic (stops at the first stage that isn't OK and names it)
-- [x] Plotly 3D view (plots only the data it is given)
-- [x] Streamlit dashboard: 6 tabs, all showing honest empty states
-- [x] 21 passing tests, including a headless AppTest of the dashboard
+## Scientific interpretation
 
-## Module status
-| Module | Status | Phase |
-|---|---|---|
-| sources/mpc.py | stub | 1 |
-| sources/nasa.py | stub | 1 |
-| orbits.py | stub (blank input → EMPTY) | 1 |
-| horizons.py | stub | 1 |
-| simulation.py | stub | 2 |
-| prediction.py | pipeline logic done, depends on stubs | 2 |
-| encounters.py | stub | 3 |
-| visualization.py | working | 4 polish |
-| timescales.py | working + tested | done |
+- Solid 3-D paths are actual integrated sample segments over the selected forecast horizon.
+- Dotted full-orbit curves in the 3-D view are instantaneous osculating two-body guides computed from the first state sample. They are context, not N-body integration output.
+- JPL CAD results are external catalogue references, not proof that the local trajectory matches JPL's orbit solution.
+- Stored Apophis covariance output is not automatically tied to arbitrary live predictions.
+- A successful integration is not a statement of independently validated future accuracy.
 
-## Next: Phase 1 (data retrieval)
-1. Verify every endpoint in `config.py` and set `verified=True` (all are unverified right now).
-2. `horizons.get_state_vector`: VECTORS request, parse `$$SOE…$$EOE`, test against a known body.
-3. `horizons.get_perturber_states`: batch the perturber list.
-4. `nasa.fetch_sbdb_elements` and `nasa.fetch_scout`.
-5. `mpc.fetch_neocp` and `mpc.fetch_pccp` (parse the tabular pages).
-6. Cache HTTP responses to `data/cache/` with timestamps. Handle timeouts as `Status.ERROR`.
-7. Tests: mock HTTP responses that were recorded from real API calls (fixtures, never made up).
+## Git workflow
 
-## Open decisions / known limitations
-- **Brand-new NEOCP objects may not exist in Horizons.** Fallback: build their state from Scout or MPC elements. Decide how in Phase 2.
-- **Comet non-gravitational forces (A1/A2/A3) and GR are not modelled.** REBOUNDx (free) could add them later. That needs approval because it isn't in the current stack.
-- **Orbit uncertainty:** Phase 3 could sample clones from the SBDB covariance. Not in scope yet.
-- **Validation target (Phase 4):** compare simulated positions against Horizons for a well-known asteroid and report the error in km.
-
-## Changelog
-- 2026-11-27: Phase 0 scaffold created. Tested: pytest 21/21, Streamlit boots and health check passes.
+Every meaningful validated checkpoint must be committed before starting the next one. Stage only files related to that checkpoint. Keep local MPC archives, downloaded ephemerides, generated caches and logs outside Git unless there is a specific reason to version them.

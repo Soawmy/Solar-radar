@@ -1,4 +1,4 @@
-"""Solar Radar: physics-based tracking of newly reported asteroids and comets."""
+"""Physics-based tracking and prediction of small bodies in the Solar System."""
 
-__version__ = "0.0.1"
-PHASE = "Phase 0: scaffold (no astronomy implemented)"
+__version__ = "0.2.0"
+PHASE = "Scientific preview · V1 development"

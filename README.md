@@ -1,58 +1,68 @@
 # 🛰️ Solar Radar
 
-Solar Radar is a small scientific app in Python. It finds asteroids and comets that were reported recently, gets their orbits from public catalogs, runs **real gravitational N-body simulations** with REBOUND and shows their future paths in 3D.
+Solar Radar is a Python/Streamlit application for physics-based small-body trajectory prediction. It obtains a target's barycentric state from JPL Horizons, propagates that state with ASSIST or REBOUND, and presents the computed samples in an interactive 3-D Solar System view.
 
-> **Status: Phase 0 (scaffold).** The dashboard runs, but no astronomy is implemented yet. Every panel says plainly what is missing. See `PROJECT_STATE.md`.
+> **Current status: scientific preview (V0.2.0).** The prediction and visualization workflow is implemented. Newly reported-object discovery feeds, MPC orbit fallback, Scout, and automated SBDB orbit retrieval remain future work. Do not describe this preview as a validated operational warning system.
 
-## Principles
-- **No fake data.** If a stage isn't built, or has nothing to show, the UI says so and leaves its table empty.
-- **Physics only.** Trajectories come from numerical integration, never from AI or ML models.
-- **Free public data only.** MPC and NASA/JPL APIs, with no keys and no paid services.
-- **One Python app.** Streamlit only: no React, Node or FastAPI.
+## What works
 
-## Stack
-Python 3.11 · Streamlit · REBOUND · NumPy · SciPy · Pandas · Plotly · Astropy · Requests · Pytest
+- JPL Horizons target-state retrieval at a selected UTC epoch (converted to JD TDB).
+- N-body propagation through the existing ASSIST isolated worker or REBOUND engine.
+- Numerical trajectory output: timestamps, barycentric positions and velocities, speed, and distance from the Sun when the Sun trajectory is available.
+- CSV export of every computed target sample.
+- Interactive Plotly 3-D scene with inner-system, full-system, and target-centred views; a time slider animates the actual integrated samples.
+- Faint dotted osculating two-body orbit guides derived from each body's initial state. These are visual context only; solid tracks are the actual multi-body integration.
+- Local simulated encounter analysis and an optional independent JPL CAD catalogue lookup.
+- Historical backtesting and the stored Apophis covariance research viewer.
 
-## Structure
-```
-solar-radar/
-├── app.py                    # Streamlit dashboard
-├── requirements.txt          # exact pins, tested on Python 3.11
-├── pytest.ini
-├── PROJECT_STATE.md          # current phase, decisions, next steps
-├── .streamlit/config.toml    # dark theme
-├── solar_radar/
-│   ├── config.py             # endpoints, units, frame, integrators
-│   ├── models.py             # Result envelope + typed data contracts
-│   ├── timescales.py         # UTC → JD (TDB) via Astropy
-│   ├── sources/mpc.py        # MPC: NEOCP, PCCP, orbits
-│   ├── sources/nasa.py       # JPL: Scout, SBDB, CAD
-│   ├── orbits.py             # orbit retrieval (SBDB, then MPC)
-│   ├── horizons.py           # Horizons state vectors
-│   ├── simulation.py         # REBOUND N-body engine
-│   ├── prediction.py         # full pipeline, stops at first failing stage
-│   ├── encounters.py         # close-approach analysis
-│   └── visualization.py      # Plotly 3D
-└── tests/                    # contracts, time scales, viz, app smoke test
-```
+## Important scientific limitations
 
-## Run
+- The bright solid trajectory is the engine's integrated output over the configured horizon. A 30-day run is not a complete orbital revolution.
+- Dotted orbit guides are instantaneous two-body approximations from the initial state, not the numerical N-body prediction.
+- JPL CAD is an independent catalogue reference. Its records are not a point-by-point validation of the local integrated trajectory.
+- The current covariance page displays a separately stored Apophis research run. It is not automatically propagated from every current prediction.
+- An integration completing successfully confirms that the numerical pipeline ran; it does not, by itself, establish prediction accuracy. Use the backtesting workflow for retrospective comparison.
+- MPC NEOCP/PCCP discovery feeds, Scout, and SBDB orbit-element retrieval are not yet integrated into the main workflow.
+
+## Run in GitHub Codespaces
+
+The main app environment uses the pinned packages in `requirements.txt`:
+
 ```bash
-python3.11 -m venv .venv
-source .venv/bin/activate          # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-streamlit run app.py               # http://localhost:8501
-pytest                             # 21 tests
+python -m pip install -r requirements.txt
+streamlit run app.py --server.address 0.0.0.0 --server.port 8501
 ```
 
-## Data sources (free, public)
-MPC NEO Confirmation Page · MPC Possible Comet Confirmation Page · MPC Orbits API · JPL Scout · JPL SBDB · JPL CAD (used only to check our results) · JPL Horizons.
+ASSIST runs in a separate Python environment. The adapter looks by default for:
 
-## Roadmap
-| Phase | Scope |
-|---|---|
-| 0 ✅ | Scaffold, contracts, honest empty dashboard |
-| 1 | Data retrieval: MPC, Scout, SBDB, Horizons, with caching and error states |
-| 2 | REBOUND N-body simulation from Horizons barycentric states |
-| 3 | Prediction and close-encounter analysis, checked against JPL CAD |
-| 4 | 3D visualization polish and accuracy report against Horizons |
+```text
+~/.venvs/solar-radar-assist/bin/python
+```
+
+Set `SOLAR_RADAR_ASSIST_PYTHON` if your ASSIST interpreter is elsewhere. The worker also requires the local JPL planetary and small-body ephemerides. Keep those large ephemeris files outside Git.
+
+## Tests
+
+```bash
+pytest -q
+```
+
+## Main workflow
+
+1. Enter a small-body designation (for example `99942`).
+2. Select an epoch, engine, physics model, horizon, and output interval in Mission Control.
+3. Select **Generate prediction** or **Run prediction**.
+4. Review the sample table and download the complete CSV in **Predict**.
+5. Inspect solid integrated tracks, dotted osculating context guides, and the time slider in **3D Explorer**.
+6. Review local encounters and optionally request JPL CAD references in **Encounters**.
+
+## Main components
+
+- `app.py`: Streamlit application and prediction workflow.
+- `solar_radar/prediction.py`: JPL initial state → selected numerical engine.
+- `solar_radar/assist_engine.py` + `scripts/assist_worker.py`: isolated ASSIST adapter/worker.
+- `solar_radar/simulation.py`: REBOUND simulation engine.
+- `solar_radar/horizons.py`: JPL Horizons state-vector retrieval.
+- `solar_radar/encounters.py`: local closest-approach calculation on sampled trajectories.
+- `solar_radar/sources/nasa.py`: JPL CAD reference retrieval.
+- `solar_radar/visualization.py`: interactive 3-D trajectory and covariance figures.

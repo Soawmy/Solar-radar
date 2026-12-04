@@ -1,7 +1,6 @@
-"""Central configuration: public endpoints, HTTP settings, physical conventions.
+"""Central configuration: public endpoints, HTTP settings, and physical conventions.
 
-All endpoints are free, public and keyless. Phase 0 makes NO network calls.
-Endpoints with verified=False must be confirmed before Phase 1 code uses them.
+JPL endpoints are queried on demand by the application.
 """
 from __future__ import annotations
 
@@ -55,9 +54,9 @@ ENDPOINTS: dict[str, Endpoint] = {
 }
 
 HTTP_TIMEOUT_S = 30
-USER_AGENT = "SolarRadar/0.0.1 (scientific research; python-requests)"
+USER_AGENT = "SolarRadar/0.2.0 (scientific research; python-requests)"
 
-# Physical conventions: decided in Phase 0, implemented from Phase 2.
+# Physical conventions used by the numerical engines.
 UNITS = ("AU", "day", "Msun")  # passed to rebound.Simulation.units
 FRAME = "Solar System Barycentric, ecliptic J2000"
 TIME_SCALE = "TDB"

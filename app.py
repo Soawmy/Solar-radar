@@ -1,746 +1,617 @@
-"""Solar Radar: Streamlit dashboard.
-
-Phase 0: every panel is wired to its real module, and each module honestly
-reports that it is not implemented yet. No sample or placeholder data is shown.
-Run with:  streamlit run app.py
-"""
+"""Solar Radar: physics-based asteroid trajectory prediction dashboard."""
 from __future__ import annotations
 
 from dataclasses import asdict
 from datetime import datetime, time, timezone
 from importlib import metadata
 from pathlib import Path
+import json
 import tempfile
 
+import numpy as np
 import pandas as pd
-import json
-from pathlib import Path
-
 import streamlit as st
+from astropy.time import Time
 
-from solar_radar import (
-    PHASE,
-    __version__,
-    backtest_exports,
-    backtesting,
-    encounters,
-    horizons,
-    orbits,
-    prediction,
-    visualization,
-)
-from solar_radar.config import ENDPOINTS, FRAME, INTEGRATORS, TIME_SCALE, UNITS
-from solar_radar.models import (Encounter, OrbitalElements, Result, SimulationConfig,
-                                SmallBody, StateVector, Status, columns)
-from solar_radar.sources import mpc, nasa
+from solar_radar import __version__, backtest_exports, backtesting, encounters, horizons, prediction, visualization
+from solar_radar.config import AU_KM, ENDPOINTS, FRAME, SECONDS_PER_DAY, TIME_SCALE, UNITS
+from solar_radar.models import Result, SimulationConfig, Status
+from solar_radar.sources import nasa
 from solar_radar.timescales import utc_to_jd_tdb
 
-st.set_page_config(page_title="Solar Radar", page_icon="🛰️", layout="wide")
 
-LIBRARIES = ("streamlit", "rebound", "numpy", "scipy", "pandas", "plotly", "astropy", "requests")
-STATUS_UI = {
-    Status.NOT_IMPLEMENTED: (st.info, "⏳"),
-    Status.EMPTY: (st.info, "∅"),
-    Status.OK: (st.success, "✅"),
-    Status.ERROR: (st.error, "⚠️"),
-}
+st.set_page_config(
+    page_title="Solar Radar",
+    page_icon="🛰️",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+st.markdown(
+    """
+    <style>
+      :root { color-scheme: dark; }
+      .stApp { background: radial-gradient(ellipse at 68% -12%, #17243b 0%, #0a1020 42%, #070b14 100%); }
+      [data-testid="stAppViewContainer"] .main .block-container { max-width: 1540px; padding-top: 1.55rem; padding-bottom: 3rem; }
+      [data-testid="stSidebar"] { background: linear-gradient(180deg, #0d1525 0%, #0a101d 100%); border-right: 1px solid rgba(148,163,184,.14); }
+      [data-testid="stMetric"] { background: linear-gradient(145deg, rgba(24,38,61,.88), rgba(13,22,38,.9)); border: 1px solid rgba(148,163,184,.16); padding: 14px 16px; border-radius: 13px; }
+      [data-testid="stMetricLabel"] { color: #9fb0c8; }
+      [data-testid="stMetricValue"] { color: #f8fafc; }
+      div.stButton > button[kind="primary"] { border: 1px solid #ff6b83; background: linear-gradient(120deg,#f04462,#fa6b62); color: white; font-weight: 700; border-radius: 10px; min-height: 2.8rem; box-shadow: 0 8px 26px rgba(240,68,98,.19); }
+      div.stButton > button { border-radius: 9px; }
+      [data-testid="stTabs"] button { font-weight: 650; }
+      [data-testid="stExpander"] { border-color: rgba(148,163,184,.18); border-radius: 10px; }
+      .sr-eyebrow { color:#91a6c4; text-transform:uppercase; letter-spacing:.14em; font-size:.72rem; font-weight:700; }
+      .sr-subtitle { color:#aab8ca; font-size:.93rem; margin-top:-.6rem; }
+      .sr-panel { border:1px solid rgba(148,163,184,.17); background:linear-gradient(145deg,rgba(20,32,52,.84),rgba(12,20,34,.86)); border-radius:15px; padding:18px 20px; }
+      .sr-muted { color:#94a3b8; font-size:.86rem; }
+      .sr-status { color:#cbd5e1; font-size:.82rem; }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
 
-def show(result: Result, model: type | None = None) -> None:
-    """Render a Result as it is: status, source, message, and its table (empty if no data)."""
-    box, icon = STATUS_UI[result.status]
-    box(f"{icon} **{result.source}**: {result.message}")
-    st.caption(f"status `{result.status.value}` · checked {result.retrieved_at:%Y-%m-%d %H:%M:%S} UTC")
-    if model is None:
-        return
-    rows = []
-    if result.ok:
-        rows = result.data if isinstance(result.data, list) else [result.data]
-    df = pd.DataFrame([asdict(r) for r in rows], columns=columns(model))
-    st.dataframe(df, hide_index=True, width="stretch")
+LIBRARIES = ("streamlit", "rebound", "reboundx", "numpy", "scipy", "pandas", "plotly", "astropy", "requests")
 
 
-def installed(pkg: str) -> str:
+def installed(package: str) -> str:
     try:
-        return metadata.version(pkg)
+        return metadata.version(package)
     except metadata.PackageNotFoundError:
         return "MISSING"
 
 
+def _config_signature(designation: str, epoch_jd_tdb: float, config: SimulationConfig) -> tuple:
+    return (
+        designation.strip().casefold(),
+        round(float(epoch_jd_tdb), 9),
+        config.engine,
+        config.integrator,
+        float(config.horizon_days),
+        float(config.output_step_days),
+        tuple(config.perturbers),
+        float(config.ias15_epsilon),
+        config.physics_model,
+        tuple(config.non_gravitational_parameters),
+    )
+
+
+def _status_message(result: Result, *, label: str | None = None) -> None:
+    heading = label or result.source
+    message = f"**{heading}:** {result.message}"
+    if result.ok:
+        st.success(message)
+    elif result.status is Status.EMPTY:
+        st.info(message)
+    elif result.status is Status.NOT_IMPLEMENTED:
+        st.warning(message)
+    else:
+        st.error(message)
+    st.caption(f"status `{result.status.value}` · checked {result.retrieved_at:%Y-%m-%d %H:%M:%S} UTC")
+
+
+def _run_prediction(designation: str, epoch_jd_tdb: float, config: SimulationConfig, signature: tuple) -> None:
+    if not designation.strip():
+        st.session_state["prediction"] = Result.empty("Prediction pipeline", "Enter an asteroid designation first.")
+        st.session_state["prediction_signature"] = signature
+        return
+    with st.spinner("Retrieving the real JPL Horizons state and integrating the trajectory…"):
+        result = prediction.predict(designation.strip(), epoch_jd_tdb, config)
+    st.session_state["prediction"] = result
+    st.session_state["prediction_signature"] = signature
+    st.session_state["prediction_generated_at"] = datetime.now(timezone.utc)
+    st.session_state["prediction_config"] = asdict(config)
+    if result.ok:
+        st.toast("Prediction completed. Results are ready.", icon="🛰️")
+
+
+def _current_prediction(signature: tuple):
+    result = st.session_state.get("prediction")
+    stored_signature = st.session_state.get("prediction_signature")
+    if result is None:
+        return None, False
+    return result, stored_signature == signature
+
+
+def _target_trajectory(output):
+    trajectories = getattr(output, "target_trajectories", None)
+    if not trajectories:
+        return None
+    return trajectories[0]
+
+
+def _prediction_dataframe(target, output) -> pd.DataFrame:
+    times = np.asarray(target.times_jd_tdb, dtype=float)
+    positions = np.asarray(target.positions_au, dtype=float)
+    velocities = np.asarray(target.velocities_au_per_day, dtype=float)
+    sun = next(
+        (item for item in output.perturber_trajectories if item.designation.strip().casefold() == "sun"),
+        None,
+    )
+    if sun is not None and len(sun.times_jd_tdb) == len(times) and np.allclose(sun.times_jd_tdb, times, atol=1e-8, rtol=0):
+        sun_positions = np.asarray(sun.positions_au, dtype=float)
+        distances = np.linalg.norm(positions - sun_positions, axis=1)
+        distance_label = "Distance from Sun [AU]"
+    else:
+        distances = np.linalg.norm(positions, axis=1)
+        distance_label = "Barycentric radius [AU]"
+
+    return pd.DataFrame({
+        "Forecast day": times - times[0],
+        "JD TDB": times,
+        "X [AU]": positions[:, 0],
+        "Y [AU]": positions[:, 1],
+        "Z [AU]": positions[:, 2],
+        "VX [AU/day]": velocities[:, 0],
+        "VY [AU/day]": velocities[:, 1],
+        "VZ [AU/day]": velocities[:, 2],
+        "Speed [km/s]": np.linalg.norm(velocities, axis=1) * AU_KM / SECONDS_PER_DAY,
+        distance_label: distances,
+    })
+
+
+def _render_prediction_results(result: Result) -> None:
+    _status_message(result, label="Prediction")
+    if not result.ok:
+        return
+
+    output = result.data
+    target = _target_trajectory(output)
+    if target is None:
+        st.error("The engine returned success but no target trajectory. This result cannot be visualized.")
+        return
+
+    try:
+        frame = _prediction_dataframe(target, output)
+    except (TypeError, ValueError, AttributeError) as exc:
+        st.error(f"The prediction output could not be interpreted: {type(exc).__name__}: {exc}")
+        return
+
+    sample_count = len(frame)
+    horizon = float(frame["Forecast day"].iloc[-1])
+    step = float(np.median(np.diff(frame["Forecast day"]))) if sample_count > 1 else 0.0
+    initial_speed = float(frame["Speed [km/s]"].iloc[0])
+    final_speed = float(frame["Speed [km/s]"].iloc[-1])
+    distance_column = next(column for column in frame.columns if column.startswith("Distance from Sun") or column.startswith("Barycentric radius"))
+    initial_distance = float(frame[distance_column].iloc[0])
+    final_distance = float(frame[distance_column].iloc[-1])
+
+    st.markdown("#### Prediction summary")
+    metrics = st.columns(4)
+    metrics[0].metric("Trajectory samples", f"{sample_count:,}")
+    metrics[1].metric("Integrated horizon", f"{horizon:.2f} days")
+    distance_metric_label = "Final heliocentric distance" if distance_column.startswith("Distance from Sun") else "Final barycentric radius"
+    metrics[2].metric(distance_metric_label, f"{final_distance:.6f} AU", delta=f"{final_distance - initial_distance:+.6f} AU")
+    metrics[3].metric("Final speed", f"{final_speed:.4f} km/s", delta=f"{final_speed - initial_speed:+.4f} km/s")
+    st.caption(f"Output interval: {step:g} days · Reference frame: {target.frame} · The table and CSV contain the numerical states returned by the integrator.")
+
+    st.markdown("#### Trajectory data")
+    sample_indices = sorted(set((0, sample_count // 2, sample_count - 1)))
+    preview = frame.iloc[sample_indices].copy()
+    preview["Forecast point"] = ["Start" if i == 0 else "End" if i == sample_count - 1 else "Midpoint" for i in sample_indices]
+    cols = ["Forecast point", "Forecast day", "JD TDB", "X [AU]", "Y [AU]", "Z [AU]", "VX [AU/day]", "VY [AU/day]", "VZ [AU/day]", "Speed [km/s]"]
+    st.dataframe(preview[cols], hide_index=True, width="stretch")
+
+    st.markdown(f"#### {distance_column} over the forecast")
+    distance_frame = frame[["Forecast day", distance_column]].rename(columns={distance_column: "Distance [AU]"}).set_index("Forecast day")
+    st.line_chart(distance_frame, height=235, width="stretch")
+
+    csv_data = frame.to_csv(index=False).encode("utf-8")
+    safe_designation = "".join(c if c.isalnum() or c in "-_" else "_" for c in target.designation)
+    st.download_button(
+        "Download full trajectory CSV",
+        data=csv_data,
+        file_name=f"{safe_designation}_trajectory_{horizon:g}d.csv",
+        mime="text/csv",
+        key="download_prediction_csv",
+    )
+
+
+def _render_encounter_result(result: Result, *, title: str) -> None:
+    st.markdown(f"#### {title}")
+    _status_message(result, label=title)
+    if result.ok and result.data:
+        rows = [asdict(item) for item in result.data]
+        table = pd.DataFrame(rows)
+        if "time_jd_tdb" in table.columns:
+            table["date_utc"] = [Time(value, format="jd", scale="tdb").utc.isot for value in table["time_jd_tdb"]]
+            table = table[["designation", "body", "date_utc", "distance_au", "relative_speed_km_s", "time_jd_tdb"]]
+        st.dataframe(table, hide_index=True, width="stretch")
+    elif result.status is Status.OK:
+        st.info("The source returned no records for this interval and threshold.")
+
+
 def export_download_bytes(report, exporter, suffix: str) -> bytes:
-    """Create an export temporarily and return its contents for download."""
     with tempfile.TemporaryDirectory(prefix="solar-radar-export-") as directory:
         destination = Path(directory) / f"backtest.{suffix}"
         result = exporter(report, destination)
-
         if not result.ok or result.data is None:
             raise RuntimeError(result.message)
-
         return destination.read_bytes()
 
 
-# ---------------- Sidebar: inputs ----------------
+# ---------------- Sidebar: prediction inputs ----------------
 with st.sidebar:
-    st.header("Target")
-    designation = st.text_input("Designation", placeholder="e.g. 2024 YR4")
-    epoch_date = st.date_input("Epoch (UTC, 00:00)", value=datetime.now(timezone.utc).date())
+    st.markdown("<div class='sr-eyebrow'>Mission control</div>", unsafe_allow_html=True)
+    st.header("Prediction target")
+    designation = st.text_input("Asteroid designation", value="99942", placeholder="e.g. 99942 or 2024 YR4", key="target_designation")
+    epoch_date = st.date_input("Initial epoch · UTC", value=datetime.now(timezone.utc).date(), key="prediction_epoch")
     epoch_jd = utc_to_jd_tdb(datetime.combine(epoch_date, time(0), tzinfo=timezone.utc))
-    st.caption(f"JD {epoch_jd:.5f} {TIME_SCALE}")
+    st.caption(f"JD TDB · {epoch_jd:.6f}")
 
-    st.header("Simulation")
-
-    physics_model = st.selectbox(
-        "Physics model",
-        options=["newtonian", "gr_full"],
-        format_func=lambda value: {
-            "newtonian": "Newtonian Gravity",
-            "gr_full": "Newtonian + General Relativity",
-        }[value],
-        key="main_physics_model",
-    )
-
+    st.divider()
+    st.header("Physics configuration")
     engine = st.selectbox(
         "Prediction engine",
-        options=("rebound", "assist"),
-        format_func=lambda value: {
-            "rebound": "REBOUND (existing)",
-            "assist": "ASSIST (JPL ephemeris)",
-        }[value],
-        help="ASSIST requires its isolated Python 3.12 environment and local JPL ephemerides.",
-        key="main_prediction_engine",
+        options=("assist", "rebound"),
+        index=0,
+        format_func=lambda value: "ASSIST · JPL ephemerides" if value == "assist" else "REBOUND · local N-body",
+        key="prediction_engine",
     )
+    physics_model = st.selectbox(
+        "Physics model",
+        options=("gr_full", "newtonian"),
+        format_func=lambda value: "Newtonian + General Relativity" if value == "gr_full" else "Newtonian gravity",
+        key="prediction_physics",
+    )
+    integrator = st.selectbox("Integrator", options=("ias15",), key="prediction_integrator")
+    horizon_days = st.number_input("Forecast horizon · days", min_value=1.0, max_value=36525.0, value=30.0, step=1.0, key="prediction_horizon")
+    output_step_days = st.number_input("Output interval · days", min_value=0.01, max_value=30.0, value=0.25, step=0.25, key="prediction_step")
 
-    # Load fitted Marsden parameters only for Apophis and only in ASSIST.
     normalized_designation = designation.strip().casefold()
-    is_apophis = normalized_designation in {"99942", "apophis"}
-
-    non_gravitational_parameters = (0.0, 0.0, 0.0)
-    fitted_parameters_loaded = False
-
-    if is_apophis and engine == "assist":
-        cached_sbdb = (
-            Path.home()
-            / ".cache"
-            / "solar-radar-assist"
-            / "sbdb"
-            / "99942_covariance.json"
-        )
-
+    non_grav = (0.0, 0.0, 0.0)
+    if normalized_designation in {"99942", "apophis"} and engine == "assist":
+        cached_sbdb = Path.home() / ".cache" / "solar-radar-assist" / "sbdb" / "99942_covariance.json"
         if cached_sbdb.is_file():
             try:
-                cached_data = json.loads(cached_sbdb.read_text())
-                fitted = {}
-
-                for item in cached_data.get("model_parameters", []):
-                    if not isinstance(item, dict):
-                        continue
-
-                    name = str(item.get("name", "")).upper()
-                    if name in {"A1", "A2", "A3"}:
-                        fitted[name] = float(item["value"])
-
+                payload = json.loads(cached_sbdb.read_text())
+                fitted = {str(item.get("name", "")).upper(): float(item["value"]) for item in payload.get("model_parameters", []) if isinstance(item, dict) and str(item.get("name", "")).upper() in {"A1", "A2", "A3"} and item.get("value") is not None}
                 if "A1" in fitted and "A2" in fitted:
-                    non_gravitational_parameters = (
-                        fitted["A1"],
-                        fitted["A2"],
-                        fitted.get("A3", 0.0),
-                    )
-                    fitted_parameters_loaded = True
-
+                    non_grav = (fitted["A1"], fitted["A2"], fitted.get("A3", 0.0))
             except (OSError, ValueError, TypeError, KeyError):
-                fitted_parameters_loaded = False
+                non_grav = (0.0, 0.0, 0.0)
 
     config = SimulationConfig(
-        integrator=st.selectbox("Integrator", INTEGRATORS),
-        horizon_days=st.number_input(
-            "Horizon [days]", 1.0, 36525.0, 365.25, step=30.0
-        ),
-        output_step_days=st.number_input(
-            "Output step [days]", 0.01, 365.0, 1.0
-        ),
+        integrator=integrator,
+        horizon_days=float(horizon_days),
+        output_step_days=float(output_step_days),
         physics_model=physics_model,
         engine=engine,
-        non_gravitational_parameters=non_gravitational_parameters,
+        non_gravitational_parameters=non_grav,
     )
-
-    if is_apophis:
-        if engine == "assist" and fitted_parameters_loaded:
-            a1, a2, a3 = non_gravitational_parameters
-            st.caption(
-                "Apophis SBDB fitted parameters active: "
-                f"A1={a1:.6e}, A2={a2:.6e}, A3={a3:.6e} AU/day²"
-            )
-        elif engine == "assist":
-            st.warning(
-                "Apophis SBDB fitted A1/A2 parameters were not loaded. "
-                "ASSIST will use zero non-gravitational parameters."
-            )
+    if normalized_designation in {"99942", "apophis"}:
+        if any(value != 0.0 for value in non_grav):
+            st.success("Apophis fitted A1/A2 parameters loaded from cached SBDB metadata.")
         else:
-            st.caption(
-                "Apophis fitted A1/A2 parameters are not applied "
-                "while REBOUND is selected."
-            )
+            st.caption("Apophis non-gravitational parameters are zero unless a validated SBDB parameter cache is available.")
 
-    st.header("Data sources")
-    for ep in ENDPOINTS.values():
-        st.markdown(f"⚪ [{ep.name}]({ep.url}): not connected")
+    st.divider()
+    st.markdown("<div class='sr-eyebrow'>Live data services</div>", unsafe_allow_html=True)
+    st.markdown("[JPL Horizons](https://ssd.jpl.nasa.gov/horizons/) · state vectors")
+    st.markdown("[JPL CAD](https://ssd-api.jpl.nasa.gov/doc/cad.html) · close-approach references")
+    st.markdown("[JPL SBDB](https://ssd.jpl.nasa.gov/tools/sbdb_lookup.html) · orbit data")
+    st.caption("Network requests are made only when you run a prediction or request a reference lookup.")
 
-prediction_result: Result | None = st.session_state.get("prediction")
+signature = _config_signature(designation, epoch_jd, config)
 
-# ---------------- Main ----------------
+
+# ---------------- Header ----------------
+st.markdown("<div class='sr-eyebrow'>Asteroid tracking · orbital prediction · scientific analysis</div>", unsafe_allow_html=True)
 st.title("🛰️ Solar Radar")
-st.caption(f"v{__version__} · {PHASE} · units {UNITS} · {FRAME} · {TIME_SCALE}")
+st.markdown("<div class='sr-subtitle'>Physics-based small-body trajectory prediction using JPL data, ASSIST and REBOUND.</div>", unsafe_allow_html=True)
+st.write("")
 
-tabs = st.tabs(["New objects", "Orbit & state", "Simulation", "Encounters", "3D view", "Backtesting", "System", "Uncertainty"])
+page_overview, page_predict, page_3d, page_encounters, page_state, page_backtest, page_uncertainty, page_system = st.tabs([
+    "Overview", "Predict", "3D Explorer", "Encounters", "Orbit & State", "Backtesting", "Uncertainty", "System",
+])
 
-with tabs[0]:
-    st.subheader("Newly reported objects")
-    show(mpc.fetch_neocp(), SmallBody)
-    show(mpc.fetch_pccp(), SmallBody)
-    show(nasa.fetch_scout(), SmallBody)
 
-with tabs[1]:
-    st.subheader(f"Target: {designation or 'none'}")
-    show(orbits.get_orbit(designation), OrbitalElements)
-    show(horizons.get_state_vector(designation, epoch_jd), StateVector)
-
-with tabs[2]:
-    st.subheader("N-body prediction")
-    st.json(asdict(config), expanded=False)
-    if st.button("Run prediction", type="primary"):
-        prediction_result = prediction.predict(designation, epoch_jd, config)
-        st.session_state["prediction"] = prediction_result
-    if prediction_result is None:
-        st.caption("No prediction run yet.")
-    else:
-        show(prediction_result)
-
-with tabs[3]:
-    st.subheader("Close approaches")
-
-    if prediction_result is None or not prediction_result.ok:
-        show(
-            Result.empty(
-                encounters.SOURCE,
-                "No trajectory available: run a prediction first.",
-            ),
-            Encounter,
-        )
-    else:
-        output = prediction_result.data
-
-        if not output.target_trajectories:
-            show(
-                Result.empty(
-                    encounters.SOURCE,
-                    "No target trajectory available.",
-                ),
-                Encounter,
-            )
-        else:
-            show(
-                encounters.find_close_approaches(
-                    output.target_trajectories[0],
-                    output.perturber_trajectories,
-                ),
-                Encounter,
-            )
-
-    st.markdown("**Reference for validation (JPL CAD)**")
-    show(nasa.fetch_close_approach_reference(designation), Encounter)
-
-with tabs[4]:
-    if prediction_result and prediction_result.ok:
-        output = prediction_result.data
-
-        trajectories = (
-            output.perturber_trajectories
-            + output.target_trajectories
-        )
-    else:
-        trajectories = []
-
-    st.plotly_chart(
-        visualization.trajectory_figure(trajectories),
-        width="stretch",
-    )
-
-with tabs[5]:
-    st.subheader("Historical backtesting")
-    st.caption(
-        "Compare an independently propagated asteroid trajectory "
-        "against JPL Horizons reference states."
-    )
-
-    backtest_today = datetime.now(timezone.utc).date()
-    default_backtest_date = min(epoch_date, backtest_today)
-
-    left, right = st.columns(2)
-
+# ---------------- Overview ----------------
+with page_overview:
+    left, right = st.columns([1.55, 1], gap="large")
     with left:
-        backtest_designation = st.text_input(
-            "Asteroid designation",
-            value=designation,
-            key="backtest_designation",
-        )
-
-        backtest_start_date = st.date_input(
-            "Starting date (UTC, 00:00)",
-            value=default_backtest_date,
-            max_value=backtest_today,
-            key="backtest_start_date",
-        )
-
-        backtest_horizon = st.number_input(
-            "Prediction horizon [days]",
-            min_value=1.0,
-            max_value=36525.0,
-            value=30.0,
-            step=1.0,
-            key="backtest_horizon",
-        )
-
+        with st.container(border=True):
+            st.markdown("<div class='sr-eyebrow'>Mission overview</div>", unsafe_allow_html=True)
+            st.markdown("## Predict an asteroid's path through the Solar System")
+            st.markdown("Select a designation and epoch in Mission Control, choose the physics model, then run a numerical integration. Solar Radar will display the calculated state samples and make the same result available in the 3D Explorer and encounter analysis.")
+            if st.button("Generate prediction", type="primary", key="generate_prediction_overview", use_container_width=True):
+                _run_prediction(designation, epoch_jd, config, signature)
+            st.caption("The prediction starts from a real JPL Horizons state vector. The trajectory is produced by the selected numerical engine.")
     with right:
-        backtest_output_step = st.number_input(
-            "Simulation output interval [days]",
-            min_value=0.01,
-            max_value=365.0,
-            value=0.25,
-            step=0.25,
-            key="backtest_output_step",
-        )
+        with st.container(border=True):
+            st.markdown("<div class='sr-eyebrow'>Current configuration</div>", unsafe_allow_html=True)
+            st.markdown(f"### {designation.strip() or 'No target selected'}")
+            st.write(f"**Epoch:** {epoch_date.isoformat()} UTC")
+            st.write(f"**Engine:** {'ASSIST' if engine == 'assist' else 'REBOUND'}")
+            st.write(f"**Physics:** {'Newtonian + GR' if physics_model == 'gr_full' else 'Newtonian'}")
+            st.write(f"**Forecast:** {horizon_days:g} days · {output_step_days:g}-day output")
 
-        backtest_checkpoint_interval = st.number_input(
-            "JPL comparison interval [days]",
-            min_value=0.25,
-            max_value=36525.0,
-            value=5.0,
-            step=1.0,
-            key="backtest_checkpoint_interval",
-        )
+    stored, is_current = _current_prediction(signature)
+    if stored is None:
+        st.info("No prediction has been generated in this session yet. Select a target and press Generate prediction.")
+    elif not is_current:
+        st.warning("The target or simulation settings changed after the last run. Generate a new prediction to refresh the results.")
+    elif stored.ok:
+        target = _target_trajectory(stored.data)
+        if target is not None:
+            times = np.asarray(target.times_jd_tdb, dtype=float)
+            pos = np.asarray(target.positions_au, dtype=float)
+            vel = np.asarray(target.velocities_au_per_day, dtype=float)
+            a, b, c, d = st.columns(4)
+            a.metric("Prediction status", "Completed")
+            b.metric("Trajectory samples", f"{len(times):,}")
+            c.metric("Forecast horizon", f"{times[-1] - times[0]:.1f} days")
+            d.metric("Final speed", f"{np.linalg.norm(vel[-1]) * AU_KM / SECONDS_PER_DAY:.3f} km/s")
+            st.caption("The complete numerical output is available in Predict. Use the 3D Explorer to inspect the integrated path.")
+    else:
+        _status_message(stored, label="Most recent prediction")
 
-        st.selectbox(
-            "Integrator",
-            options=["ias15"],
+    st.markdown("#### Workflow")
+    workflow = st.columns(3)
+    workflow[0].markdown("**01 · Retrieve**\n\nGet the target's barycentric state from JPL Horizons.")
+    workflow[1].markdown("**02 · Integrate**\n\nPropagate the target with ASSIST or REBOUND.")
+    workflow[2].markdown("**03 · Inspect**\n\nReview trajectory samples, 3D motion and close approaches.")
+
+
+# ---------------- Prediction ----------------
+with page_predict:
+    st.subheader("N-body prediction")
+    st.caption("This page displays the numerical output returned by the integrator, not only a completion message.")
+    if st.button("Run prediction", type="primary", key="generate_prediction_predict", use_container_width=False):
+        _run_prediction(designation, epoch_jd, config, signature)
+
+    stored, is_current = _current_prediction(signature)
+    if stored is None:
+        st.info("No prediction yet. Configure the target in Mission Control and select Run prediction.")
+    elif not is_current:
+        st.warning("The existing result belongs to different inputs. Run a fresh prediction for the current configuration.")
+    else:
+        _render_prediction_results(stored)
+
+
+# ---------------- 3-D Explorer ----------------
+with page_3d:
+    stored, is_current = _current_prediction(signature)
+    view_left, view_right = st.columns([1, 2])
+    with view_left:
+        focus_label = st.selectbox(
+            "Camera focus",
+            options=("Inner Solar System", "Full Solar System", "Asteroid-centred"),
             index=0,
-            key="backtest_integrator",
+            help="Inner view focuses on the Sun through Mars. Full view includes every integrated perturber. Asteroid-centred translates the scene to the target's starting position.",
+            key="trajectory_focus_mode",
         )
+    with view_right:
+        st.caption("Solid tracks are the actual integrated prediction samples. Faint dotted curves are osculating two-body orbit guides calculated from the initial state for visual context, not substitutes for the N-body forecast. Use the timeline to move through the prediction; marker sizes and vertical scale are exaggerated for readability.")
 
-        backtest_physics_model = st.selectbox(
-            "Physics model",
-            options=["newtonian", "gr_full"],
-            format_func=lambda value: {
-                "newtonian": "Newtonian gravity",
-                "gr_full": "Newtonian + General Relativity",
-            }[value],
-            key="backtest_physics_model",
-        )
-
-    st.caption(
-        "IAS15 is the implemented integrator. Select Newtonian gravity "
-        "or Newtonian gravity with REBOUNDx first-order relativistic corrections. "
-        "GR mode requires REBOUNDx."
-    )
-
-    checkpoint_days = []
-    next_day = float(backtest_checkpoint_interval)
-
-    while next_day < float(backtest_horizon) - 1e-9:
-        checkpoint_days.append(round(next_day, 10))
-        next_day += float(backtest_checkpoint_interval)
-
-    if (
-        not checkpoint_days
-        or abs(checkpoint_days[-1] - float(backtest_horizon)) > 1e-9
-    ):
-        checkpoint_days.append(float(backtest_horizon))
-
-    current_backtest_signature = (
-        backtest_designation.strip(),
-        backtest_start_date.isoformat(),
-        float(backtest_horizon),
-        float(backtest_output_step),
-        tuple(checkpoint_days),
-        "ias15",
-        backtest_physics_model,
-    )
-
-    if st.button(
-        "Run historical backtest",
-        type="primary",
-        key="run_historical_backtest",
-    ):
-        if not backtest_designation.strip():
-            backtest_result = Result(
-                Status.ERROR,
-                "Historical backtesting",
-                "Enter an asteroid designation first.",
-            )
-        else:
-            backtest_epoch = utc_to_jd_tdb(
-                datetime.combine(
-                    backtest_start_date,
-                    time(0),
-                    tzinfo=timezone.utc,
-                )
-            )
-
-            backtest_config = SimulationConfig(
-                integrator="ias15",
-                horizon_days=float(backtest_horizon),
-                output_step_days=float(backtest_output_step),
-                physics_model=backtest_physics_model,
-            )
-
-            with st.spinner(
-                "Running gravitational simulation and retrieving JPL references..."
-            ):
-                backtest_result = backtesting.run_backtest(
-                    designation=backtest_designation.strip(),
-                    start_epoch_jd_tdb=backtest_epoch,
-                    config=backtest_config,
-                    checkpoint_days=checkpoint_days,
-                )
-
-        st.session_state["backtest_result"] = backtest_result
-        st.session_state["backtest_signature"] = current_backtest_signature
-
-    stored_backtest = st.session_state.get("backtest_result")
-
-    if stored_backtest is None:
-        st.info("Configure an experiment and select Run historical backtest.")
-    elif st.session_state.get("backtest_signature") != current_backtest_signature:
-        st.info("The experiment settings have changed. Run the backtest again.")
-    elif not stored_backtest.ok:
-        show(stored_backtest)
+    if stored is None or not is_current or not stored.ok:
+        st.plotly_chart(visualization.trajectory_figure([], animate=False), use_container_width=True, config={"displaylogo": False, "scrollZoom": True})
+        if stored is not None and not is_current:
+            st.warning("The current settings differ from the last successful prediction. Run a new prediction to update this view.")
     else:
-        report = stored_backtest.data
-        show(stored_backtest)
-        st.caption(f"Physics model: {report.physics_model}")
-
-        st.subheader("Error summary")
-
-        metrics = st.columns(4)
-        metrics[0].metric(
-            "Average position error",
-            f"{report.average_position_error_km:.3f} km",
-        )
-        metrics[1].metric(
-            "Maximum position error",
-            f"{report.maximum_position_error_km:.3f} km",
-        )
-        metrics[2].metric(
-            "Average velocity error",
-            f"{report.average_velocity_error_km_s * 1_000_000:.3f} mm/s",
-        )
-        metrics[3].metric(
-            "Maximum velocity error",
-            f"{report.maximum_velocity_error_km_s * 1_000_000:.3f} mm/s",
-        )
-
-        comparison_frame = pd.DataFrame([
-            {
-                "Day after start": point.day_after_start,
-                "Position error (km)": point.position_error_km,
-                "Velocity error (mm/s)": (
-                    point.velocity_error_km_s * 1_000_000
-                ),
-            }
-            for point in report.points
-        ])
-
-        st.subheader("Position error over time")
-        st.line_chart(
-            comparison_frame,
-            x="Day after start",
-            y="Position error (km)",
-            width="stretch",
-        )
-
-        st.subheader("Velocity error over time")
-        st.line_chart(
-            comparison_frame,
-            x="Day after start",
-            y="Velocity error (mm/s)",
-            width="stretch",
-        )
-
-        st.subheader("Comparison data")
-        st.dataframe(
-            comparison_frame,
-            hide_index=True,
-            width="stretch",
-        )
-
-
-        if report.perturber_points:
-            st.subheader("Planetary ephemeris validation")
-
-            planetary_frame = pd.DataFrame([
-                {
-                    "Body": point.designation,
-                    "Day after start": point.day_after_start,
-                    "Position error (km)": point.position_error_km,
-                    "Velocity error (mm/s)": (
-                        point.velocity_error_km_s * 1_000_000
-                    ),
-                }
-                for point in report.perturber_points
-            ])
-
-            planetary_metrics = st.columns(2)
-
-            planetary_metrics[0].metric(
-                "Maximum planetary position error",
-                f"{report.maximum_perturber_position_error_km:.3f} km",
-            )
-
-            planetary_metrics[1].metric(
-                "Maximum planetary velocity error",
-                (
-                    f"{report.maximum_perturber_velocity_error_km_s * 1_000_000:.3f} "
-                    "mm/s"
-                ),
-            )
-
-            planetary_summary = (
-                planetary_frame.groupby("Body", as_index=False)
-                .agg(
-                    Average_position_error_km=(
-                        "Position error (km)", "mean"
-                    ),
-                    Maximum_position_error_km=(
-                        "Position error (km)", "max"
-                    ),
-                    Maximum_velocity_error_mm_s=(
-                        "Velocity error (mm/s)", "max"
-                    ),
-                )
-            )
-
-            st.subheader("Error by massive body")
-            st.dataframe(
-                planetary_summary,
-                hide_index=True,
-                width="stretch",
-            )
-
-            st.subheader("Planetary position error over time")
-            planetary_chart = planetary_frame.pivot(
-                index="Day after start",
-                columns="Body",
-                values="Position error (km)",
-            )
-
-            st.line_chart(
-                planetary_chart,
-                width="stretch",
-            )
-
-            with st.expander("Detailed planetary comparisons"):
-                st.dataframe(
-                    planetary_frame.sort_values(
-                        ["Body", "Day after start"]
-                    ),
-                    hide_index=True,
-                    width="stretch",
-                )
-
-        safe_designation = "".join(
-            character
-            if character.isalnum() or character in "-_"
-            else "_"
-            for character in report.designation
-        )
-
-        filename = (
-            f"{safe_designation}_"
-            f"{backtest_start_date.isoformat()}_"
-            f"{backtest_horizon:g}d"
-        )
-
+        output = stored.data
+        trajectories = list(output.perturber_trajectories) + list(output.target_trajectories)
+        focus = {
+            "Inner Solar System": "inner",
+            "Full Solar System": "full",
+            "Asteroid-centred": "target",
+        }[focus_label]
         try:
-            csv_bytes = export_download_bytes(
-                report,
-                backtest_exports.export_csv,
-                "csv",
+            fig = visualization.trajectory_figure(
+                trajectories,
+                focus_mode=focus,
+                target_designation=designation,
+                animate=True,
             )
-            json_bytes = export_download_bytes(
-                report,
-                backtest_exports.export_json,
-                "json",
-            )
-
-            download_columns = st.columns(2)
-
-            download_columns[0].download_button(
-                "Download CSV",
-                data=csv_bytes,
-                file_name=f"{filename}.csv",
-                mime="text/csv",
-            )
-
-            download_columns[1].download_button(
-                "Download JSON",
-                data=json_bytes,
-                file_name=f"{filename}.json",
-                mime="application/json",
-            )
-
-        except (OSError, RuntimeError, ValueError) as exc:
-            st.error(f"Could not prepare report downloads: {exc}")
+            st.plotly_chart(fig, use_container_width=True, config={"displaylogo": False, "scrollZoom": True, "responsive": True})
+            target = _target_trajectory(output)
+            if target is not None:
+                st.caption(f"Showing {len(trajectories)} integrated bodies · {len(target.times_jd_tdb):,} time samples · +{target.times_jd_tdb[-1] - target.times_jd_tdb[0]:.2f} days. Dotted curves are context-only osculating orbit guides; the solid asteroid track is the actual numerical integration.")
+        except (TypeError, ValueError, AttributeError) as exc:
+            st.error(f"Could not render the trajectory scene: {type(exc).__name__}: {exc}")
 
 
-with tabs[6]:
-    st.subheader("Environment")
-    st.dataframe(pd.DataFrame({"library": LIBRARIES, "version": [installed(p) for p in LIBRARIES]}),
-                 hide_index=True, width="stretch")
-    st.subheader("Endpoints")
-    st.dataframe(pd.DataFrame([asdict(e) for e in ENDPOINTS.values()]), hide_index=True, width="stretch")
-
-
-
-with tabs[7]:
-    st.subheader("Position uncertainty")
-
-    selected_target = designation.strip().casefold()
-
-    if selected_target not in {"99942", "apophis"}:
-        st.info(
-            "The currently available covariance report is for Apophis "
-            "(99942). Enter 99942 or Apophis in the target field to view it."
-        )
+# ---------------- Encounters ----------------
+with page_encounters:
+    st.subheader("Close-approach analysis")
+    st.caption("Solar Radar scans the simulated target path against the simulated massive-body trajectories. JPL CAD is an independent catalogue reference, not the source of the local scan.")
+    threshold = st.number_input("Local encounter threshold · AU", min_value=0.0001, max_value=5.0, value=0.05, step=0.01, format="%.4f", key="encounter_threshold")
+    stored, is_current = _current_prediction(signature)
+    if stored is None or not is_current or not stored.ok:
+        st.info("Generate a prediction first. Encounter calculations use the trajectory samples from that run.")
+        if stored is not None and not is_current:
+            st.warning("The current configuration differs from the saved simulation.")
     else:
-        report_path = (
-            Path.home()
-            / ".cache"
-            / "solar-radar-assist"
-            / "apophis_uncertainty_90d.json"
-        )
+        target = _target_trajectory(stored.data)
+        others = list(stored.data.perturber_trajectories)
+        if target is None:
+            st.error("The saved prediction has no target trajectory.")
+        else:
+            local_result = encounters.find_close_approaches(target, others, threshold_au=float(threshold))
+            _render_encounter_result(local_result, title="Solar Radar · simulated encounters")
+            start_jd = float(target.times_jd_tdb[0])
+            end_jd = float(target.times_jd_tdb[-1])
+            st.divider()
+            st.markdown("#### Independent JPL CAD reference")
+            st.caption("JPL CAD reports catalogue close approaches for the selected designation and forecast date range. It is not a validation of every point in the local N-body trajectory.")
+            if st.button("Fetch JPL CAD reference", key="fetch_jpl_cad", disabled=not designation.strip()):
+                with st.spinner("Querying the JPL Close-Approach Data API…"):
+                    cad_result = nasa.fetch_close_approach_reference(
+                        designation.strip(),
+                        start_jd,
+                        end_jd,
+                        dist_max_au=max(float(threshold), 0.05),
+                        body="ALL",
+                    )
+                st.session_state["cad_result"] = cad_result
+                st.session_state["cad_signature"] = (designation.strip().casefold(), start_jd, end_jd, max(float(threshold), 0.05))
+            cad_result = st.session_state.get("cad_result")
+            cad_signature = st.session_state.get("cad_signature")
+            expected_cad_signature = (designation.strip().casefold(), start_jd, end_jd, max(float(threshold), 0.05))
+            if cad_result is not None and cad_signature == expected_cad_signature:
+                _render_encounter_result(cad_result, title="JPL CAD · external catalogue reference")
+            elif cad_result is not None:
+                st.info("CAD settings changed. Fetch a fresh JPL reference for this prediction.")
 
+
+# ---------------- Orbit & state ----------------
+with page_state:
+    st.subheader("JPL Horizons · target state vector")
+    st.caption("Retrieve the selected body's actual barycentric position and velocity at the chosen epoch.")
+    if st.button("Fetch state vector from JPL Horizons", key="fetch_state_vector"):
+        with st.spinner("Requesting the state vector from JPL Horizons…"):
+            state_result = horizons.get_state_vector(designation.strip(), epoch_jd)
+        st.session_state["state_vector_result"] = state_result
+        st.session_state["state_vector_signature"] = (designation.strip().casefold(), round(epoch_jd, 9))
+    state_result = st.session_state.get("state_vector_result")
+    state_signature = (designation.strip().casefold(), round(epoch_jd, 9))
+    if state_result is None:
+        st.info("Select a target and fetch its state vector. The prediction workflow also retrieves this state automatically.")
+    elif st.session_state.get("state_vector_signature") != state_signature:
+        st.warning("The target or epoch changed. Fetch the state vector again.")
+    elif not state_result.ok:
+        _status_message(state_result, label="JPL Horizons")
+    else:
+        _status_message(state_result, label="JPL Horizons")
+        state = state_result.data
+        position = np.asarray(state.position_au, dtype=float)
+        velocity = np.asarray(state.velocity_au_per_day, dtype=float)
+        metrics = st.columns(3)
+        metrics[0].metric("Barycentric radius", f"{np.linalg.norm(position):.8f} AU")
+        metrics[1].metric("Speed", f"{np.linalg.norm(velocity) * AU_KM / SECONDS_PER_DAY:.6f} km/s")
+        metrics[2].metric("Epoch", f"JD TDB {state.epoch_jd_tdb:.6f}")
+        st.dataframe(pd.DataFrame([{
+            "Designation": state.designation,
+            "Epoch JD TDB": state.epoch_jd_tdb,
+            "X [AU]": position[0], "Y [AU]": position[1], "Z [AU]": position[2],
+            "VX [AU/day]": velocity[0], "VY [AU/day]": velocity[1], "VZ [AU/day]": velocity[2],
+            "Reference frame": state.frame,
+            "Source": state.source,
+        }]), hide_index=True, width="stretch")
+
+
+# ---------------- Historical backtesting ----------------
+with page_backtest:
+    st.subheader("Historical backtesting")
+    st.caption("Compare a separately propagated trajectory against JPL Horizons reference states. This is a retrospective model comparison, not automatically a blind test.")
+    today = datetime.now(timezone.utc).date()
+    default_date = min(epoch_date, today)
+    left, right = st.columns(2)
+    with left:
+        bt_designation = st.text_input("Asteroid designation", value=designation, key="bt_designation")
+        bt_date = st.date_input("Starting date · UTC", value=default_date, max_value=today, key="bt_start_date")
+        bt_horizon = st.number_input("Backtest horizon · days", min_value=1.0, max_value=36525.0, value=30.0, step=1.0, key="bt_horizon")
+    with right:
+        bt_step = st.number_input("Simulation output interval · days", min_value=0.01, max_value=365.0, value=0.25, step=0.25, key="bt_step")
+        bt_checkpoint = st.number_input("JPL comparison interval · days", min_value=0.25, max_value=36525.0, value=5.0, step=1.0, key="bt_checkpoint")
+        bt_physics = st.selectbox("Backtest physics", options=("newtonian", "gr_full"), format_func=lambda value: "Newtonian gravity" if value == "newtonian" else "Newtonian + General Relativity", key="bt_physics")
+    checkpoints = []
+    next_day = float(bt_checkpoint)
+    while next_day < float(bt_horizon) - 1e-9:
+        checkpoints.append(round(next_day, 10))
+        next_day += float(bt_checkpoint)
+    if not checkpoints or abs(checkpoints[-1] - float(bt_horizon)) > 1e-9:
+        checkpoints.append(float(bt_horizon))
+    bt_signature = (bt_designation.strip(), bt_date.isoformat(), float(bt_horizon), float(bt_step), tuple(checkpoints), bt_physics)
+
+    if st.button("Run historical backtest", type="primary", key="run_historical_backtest"):
+        if not bt_designation.strip():
+            bt_result = Result(Status.ERROR, "Historical backtesting", "Enter an asteroid designation first.")
+        else:
+            bt_epoch = utc_to_jd_tdb(datetime.combine(bt_date, time(0), tzinfo=timezone.utc))
+            bt_config = SimulationConfig(integrator="ias15", horizon_days=float(bt_horizon), output_step_days=float(bt_step), physics_model=bt_physics, engine="rebound")
+            with st.spinner("Running the independent trajectory and retrieving JPL reference states…"):
+                bt_result = backtesting.run_backtest(
+                    designation=bt_designation.strip(),
+                    start_epoch_jd_tdb=bt_epoch,
+                    config=bt_config,
+                    checkpoint_days=checkpoints,
+                )
+        st.session_state["backtest_result"] = bt_result
+        st.session_state["backtest_signature"] = bt_signature
+
+    bt_result = st.session_state.get("backtest_result")
+    if bt_result is None:
+        st.info("Configure a test and select Run historical backtest.")
+    elif st.session_state.get("backtest_signature") != bt_signature:
+        st.info("Settings changed since the previous backtest. Run it again to refresh the result.")
+    elif not bt_result.ok:
+        _status_message(bt_result, label="Historical backtesting")
+    else:
+        report = bt_result.data
+        _status_message(bt_result, label="Historical backtesting")
+        st.caption(f"Physics model: {report.physics_model}")
+        metrics = st.columns(4)
+        metrics[0].metric("Average position error", f"{report.average_position_error_km:.3f} km")
+        metrics[1].metric("Maximum position error", f"{report.maximum_position_error_km:.3f} km")
+        metrics[2].metric("Average velocity error", f"{report.average_velocity_error_km_s * 1_000_000:.3f} mm/s")
+        metrics[3].metric("Maximum velocity error", f"{report.maximum_velocity_error_km_s * 1_000_000:.3f} mm/s")
+        comparison = pd.DataFrame([{
+            "Day after start": point.day_after_start,
+            "Position error [km]": point.position_error_km,
+            "Velocity error [mm/s]": point.velocity_error_km_s * 1_000_000,
+        } for point in report.points])
+        st.line_chart(comparison.set_index("Day after start")["Position error [km]"], height=230)
+        st.dataframe(comparison, hide_index=True, width="stretch")
+        safe = "".join(character if character.isalnum() or character in "-_" else "_" for character in report.designation)
+        filename = f"{safe}_{bt_date.isoformat()}_{bt_horizon:g}d"
+        try:
+            c1, c2 = st.columns(2)
+            c1.download_button("Download backtest CSV", data=export_download_bytes(report, backtest_exports.export_csv, "csv"), file_name=f"{filename}.csv", mime="text/csv")
+            c2.download_button("Download backtest JSON", data=export_download_bytes(report, backtest_exports.export_json, "json"), file_name=f"{filename}.json", mime="application/json")
+        except (OSError, RuntimeError, ValueError) as exc:
+            st.error(f"Could not prepare backtest downloads: {exc}")
+
+
+# ---------------- Uncertainty ----------------
+with page_uncertainty:
+    st.subheader("Position uncertainty")
+    st.caption("The stored Apophis covariance forecast is a separate research result. It is not automatically bound to the latest prediction unless the epochs and covariance source are explicitly matched.")
+    if normalized_designation not in {"99942", "apophis"}:
+        st.info("The available stored covariance report is for Apophis (99942). Enter 99942 or Apophis to inspect it.")
+    else:
+        report_path = Path.home() / ".cache" / "solar-radar-assist" / "apophis_uncertainty_90d.json"
         if not report_path.is_file():
-            st.warning(
-                "No saved Apophis covariance report was found. "
-                "Run the covariance propagation workflow first."
-            )
+            st.warning("No saved Apophis covariance report was found in the local research cache.")
         else:
             try:
                 uncertainty_report = json.loads(report_path.read_text())
-
                 if str(uncertainty_report.get("target")) != "99942":
-                    raise ValueError(
-                        "The saved covariance report is not for Apophis."
-                    )
-
+                    raise ValueError("The saved covariance report is not for Apophis.")
                 results = uncertainty_report.get("results", [])
                 if not results:
-                    raise ValueError(
-                        "The covariance report contains no forecast samples."
-                    )
+                    raise ValueError("The covariance report contains no forecast samples.")
+                first_day = float(results[0]["days_since_covariance_epoch"])
+                forecast_days = [float(item["days_since_covariance_epoch"]) - first_day for item in results]
+                selected_index = st.select_slider("Forecast step", options=list(range(len(results))), value=0, format_func=lambda index: f"+{forecast_days[index]:.0f} days", key="uncertainty_forecast_index")
+                axes = results[selected_index]["uncertainty"]["principal_axes_1sigma_km"]
+                metrics = st.columns(3)
+                metrics[0].metric("Largest 1σ axis", f"{float(axes[0]):.3f} km")
+                metrics[1].metric("Middle 1σ axis", f"{float(axes[1]):.3f} km")
+                metrics[2].metric("Smallest 1σ axis", f"{float(axes[2]):.3f} km")
+                st.plotly_chart(visualization.uncertainty_figure(uncertainty_report, selected_index), use_container_width=True)
+                st.plotly_chart(visualization.uncertainty_growth_figure(uncertainty_report), use_container_width=True)
+                st.info("These axes describe a one-sigma covariance scale. They are not a 68.3% joint 3-D confidence ellipsoid.")
+                with st.expander("Covariance provenance and force model"):
+                    st.json({key: uncertainty_report.get(key) for key in ("engine", "physics_model", "planetary_ephemeris", "asteroid_ephemeris", "active_forces", "variational_parameters", "covariance_epoch_jd_tdb", "solution_date")}, expanded=False)
+            except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+                st.error(f"Could not display the uncertainty report: {type(exc).__name__}: {exc}")
 
-                first_epoch = float(results[0]["epoch_jd_tdb"])
-                first_covariance_day = float(
-                    results[0]["days_since_covariance_epoch"]
-                )
 
-                days_from_start = [
-                    float(item["days_since_covariance_epoch"])
-                    - first_covariance_day
-                    for item in results
-                ]
-
-                st.caption(
-                    "Saved ASSIST covariance forecast for Apophis. "
-                    f"Model: {uncertainty_report.get('physics_model', 'unknown')}. "
-                    f"Start epoch: JD TDB {first_epoch:.8f}."
-                )
-
-                st.info(
-                    "This is a separate stored covariance run. Its epoch and "
-                    "mean trajectory are not automatically overlaid on the "
-                    "currently selected prediction."
-                )
-
-                selected_index = st.selectbox(
-                    "Forecast step",
-                    options=list(range(len(results))),
-                    format_func=lambda index: (
-                        f"+{days_from_start[index]:.0f} days"
-                    ),
-                    key="uncertainty_forecast_index",
-                )
-
-                selected_result = results[selected_index]
-                axes = selected_result["uncertainty"][
-                    "principal_axes_1sigma_km"
-                ]
-
-                metric_columns = st.columns(3)
-                metric_columns[0].metric(
-                    "Largest 1σ axis",
-                    f"{float(axes[0]):.3f} km",
-                )
-                metric_columns[1].metric(
-                    "Middle 1σ axis",
-                    f"{float(axes[1]):.3f} km",
-                )
-                metric_columns[2].metric(
-                    "Smallest 1σ axis",
-                    f"{float(axes[2]):.3f} km",
-                )
-
-                st.markdown("#### 3D position uncertainty")
-                st.plotly_chart(
-                    visualization.uncertainty_figure(
-                        uncertainty_report,
-                        selected_index,
-                    ),
-                    width="stretch",
-                )
-
-                st.markdown("#### Uncertainty over the forecast")
-                st.plotly_chart(
-                    visualization.uncertainty_growth_figure(
-                        uncertainty_report
-                    ),
-                    width="stretch",
-                )
-
-                with st.expander("Covariance model details"):
-                    st.json(
-                        {
-                            "engine": uncertainty_report.get("engine"),
-                            "physics_model": uncertainty_report.get(
-                                "physics_model"
-                            ),
-                            "planetary_ephemeris": Path(
-                                uncertainty_report.get(
-                                    "planetary_ephemeris", ""
-                                )
-                            ).name,
-                            "small_body_ephemeris": Path(
-                                uncertainty_report.get(
-                                    "asteroid_ephemeris", ""
-                                )
-                            ).name,
-                            "active_forces": uncertainty_report.get(
-                                "active_forces"
-                            ),
-                            "variational_parameters": uncertainty_report.get(
-                                "variational_parameters"
-                            ),
-                        },
-                        expanded=False,
-                    )
-
-            except (
-                OSError,
-                json.JSONDecodeError,
-                KeyError,
-                TypeError,
-                ValueError,
-            ) as exc:
-                st.error(
-                    "Could not display the uncertainty report: "
-                    f"{type(exc).__name__}: {exc}"
-                )
+# ---------------- System ----------------
+with page_system:
+    st.subheader("System health and data provenance")
+    st.caption(f"Solar Radar v{__version__} · numerical units {UNITS} · frame {FRAME} · time scale {TIME_SCALE}")
+    st.markdown("#### Installed libraries")
+    st.dataframe(pd.DataFrame({"Library": LIBRARIES, "Version": [installed(package) for package in LIBRARIES]}), hide_index=True, width="stretch")
+    st.markdown("#### External data sources")
+    source_rows = [
+        {"Service": "JPL Horizons", "Purpose": "Initial target and state vectors", "Access": "On prediction / state-vector request", "URL": ENDPOINTS["jpl_horizons"].url},
+        {"Service": "JPL CAD", "Purpose": "Independent close-approach catalogue", "Access": "On request from Encounters", "URL": ENDPOINTS["jpl_cad"].url},
+        {"Service": "JPL SBDB", "Purpose": "Orbit elements and covariance metadata", "Access": "Stored research workflows / future integration", "URL": ENDPOINTS["jpl_sbdb"].url},
+        {"Service": "ASSIST", "Purpose": "N-body propagation with JPL small-body and planetary ephemerides", "Access": "Local isolated Python environment", "URL": "https://github.com/matthewholman/assist"},
+    ]
+    st.dataframe(pd.DataFrame(source_rows), hide_index=True, width="stretch")
+    st.markdown("#### Scientific interpretation")
+    st.markdown("- Prediction coordinates are barycentric ecliptic J2000 in AU and AU/day, on the TDB time scale.\n- The 3D viewer displays the numerical sample interval requested; it does not draw unsimulated full orbital periods.\n- A successful integration demonstrates numerical execution, not independent predictive accuracy. Use Backtesting for a retrospective reference comparison.\n- JPL CAD results are a separate external catalogue and should not be confused with locally calculated encounters.")
