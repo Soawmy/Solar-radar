@@ -42,8 +42,8 @@ def test_dashboard_loads_without_triggering_external_network_calls():
     assert not at.exception
     assert at.title[0].value == "🛰️ Solar Radar"
     labels = [button.label for button in at.button]
-    assert "Generate prediction" in labels
-    assert "Run prediction" in labels
+    prediction_actions = [label for label in labels if label in {"Generate prediction", "Run prediction"}]
+    assert prediction_actions == ["Generate prediction"]
 
 
 def test_dashboard_does_not_claim_that_astronomy_is_unimplemented():
@@ -64,3 +64,11 @@ def test_prediction_button_renders_numerical_trajectory_results(monkeypatch):
     assert "Trajectory samples" in metric_labels
     assert "Final speed" in metric_labels
     assert any("121" in metric.value for metric in at.metric)
+
+
+def test_predict_page_is_results_only_and_has_no_second_prediction_action():
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    assert not at.exception
+    labels = [button.label for button in at.button]
+    assert labels.count("Generate prediction") == 1
+    assert "Run prediction" not in labels

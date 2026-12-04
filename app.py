@@ -303,7 +303,7 @@ st.markdown("<div class='sr-subtitle'>Physics-based small-body trajectory predic
 st.write("")
 
 page_overview, page_predict, page_3d, page_encounters, page_state, page_backtest, page_uncertainty, page_system = st.tabs([
-    "Overview", "Predict", "3D Explorer", "Encounters", "Orbit & State", "Backtesting", "Uncertainty", "System",
+    "Overview", "Results", "3D Explorer", "Encounters", "Orbit & State", "Backtesting", "Uncertainty", "System",
 ])
 
 
@@ -343,7 +343,7 @@ with page_overview:
             b.metric("Trajectory samples", f"{len(times):,}")
             c.metric("Forecast horizon", f"{times[-1] - times[0]:.1f} days")
             d.metric("Final speed", f"{np.linalg.norm(vel[-1]) * AU_KM / SECONDS_PER_DAY:.3f} km/s")
-            st.caption("The complete numerical output is available in Predict. Use the 3D Explorer to inspect the integrated path.")
+            st.caption("The complete numerical output is available in Results. Use the 3D Explorer to inspect the integrated path.")
     else:
         _status_message(stored, label="Most recent prediction")
 
@@ -354,18 +354,16 @@ with page_overview:
     workflow[2].markdown("**03 · Inspect**\n\nReview trajectory samples, 3D motion and close approaches.")
 
 
-# ---------------- Prediction ----------------
+# ---------------- Prediction results ----------------
 with page_predict:
-    st.subheader("N-body prediction")
-    st.caption("This page displays the numerical output returned by the integrator, not only a completion message.")
-    if st.button("Run prediction", type="primary", key="generate_prediction_predict", use_container_width=False):
-        _run_prediction(designation, epoch_jd, config, signature)
+    st.subheader("Prediction results")
+    st.caption("This page displays the most recent numerical integration. There is one prediction action in Solar Radar: use Generate prediction on Overview. This page never starts a second run.")
 
     stored, is_current = _current_prediction(signature)
     if stored is None:
-        st.info("No prediction yet. Configure the target in Mission Control and select Run prediction.")
+        st.info("No prediction has been generated in this session. Open Overview and select Generate prediction.")
     elif not is_current:
-        st.warning("The existing result belongs to different inputs. Run a fresh prediction for the current configuration.")
+        st.warning("The target or simulation settings changed after the last run. Return to Overview and select Generate prediction to refresh the result.")
     else:
         _render_prediction_results(stored)
 
