@@ -254,13 +254,11 @@ def export_download_bytes(report, exporter, suffix: str) -> bytes:
 with st.sidebar:
     st.markdown("<div class='sr-eyebrow'>Mission control</div>", unsafe_allow_html=True)
     st.header("Prediction target")
-    if "target_designation" not in st.session_state:
-        st.session_state["target_designation"] = "99942"
 
     designation = st.text_input(
         "Asteroid designation",
-        placeholder="e.g. 99942 or 2024 YR4",
-        key="target_designation",
+        placeholder="Enter an asteroid or comet designation",
+        key="mission_control_target_v2",
     )
     designation = designation.strip()
     epoch_date = st.date_input("Initial epoch · UTC", value=datetime.now(timezone.utc).date(), key="prediction_epoch")
@@ -449,7 +447,7 @@ with page_3d:
         st.caption("Solid tracks are the actual integrated prediction samples. Faint dotted curves are osculating two-body orbit guides calculated from the initial state for visual context, not substitutes for the N-body forecast. Use the timeline to move through the prediction; marker sizes and vertical scale are exaggerated for readability.")
 
     if stored is None or not is_current or not stored.ok:
-        st.plotly_chart(orbit_scene.trajectory_figure([], animate=False), use_container_width=True, config={"displaylogo": False, "scrollZoom": True})
+        st.plotly_chart(orbit_scene.trajectory_figure([], animate=False), width="stretch", config={"displaylogo": False, "scrollZoom": True})
         if stored is not None and not is_current:
             st.warning("The current settings differ from the last successful prediction. Run a new prediction to update this view.")
     else:
@@ -470,7 +468,7 @@ with page_3d:
             )
             st.plotly_chart(
                 fig,
-                use_container_width=True,
+                width="stretch",
                 config={
                     "displaylogo": False,
                     "scrollZoom": True,

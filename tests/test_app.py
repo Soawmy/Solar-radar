@@ -56,6 +56,8 @@ def test_dashboard_does_not_claim_that_astronomy_is_unimplemented():
 def test_prediction_button_renders_numerical_trajectory_results(monkeypatch):
     monkeypatch.setattr(prediction, "predict", _fake_prediction)
     at = AppTest.from_file(APP, default_timeout=60).run()
+    next(widget for widget in at.text_input if widget.key == "mission_control_target_v2").set_value("99942")
+    at.run()
     generate = next(button for button in at.button if button.label == "Generate prediction")
     generate.click().run()
 
@@ -95,7 +97,7 @@ def test_prediction_uses_current_mission_control_widget_values(monkeypatch):
     monkeypatch.setattr(prediction, "predict", capture_prediction)
     at = AppTest.from_file(APP, default_timeout=60).run()
 
-    next(widget for widget in at.text_input if widget.key == "target_designation").set_value("2024 YR4")
+    next(widget for widget in at.text_input if widget.key == "mission_control_target_v2").set_value("2024 YR4")
     next(widget for widget in at.number_input if widget.label == "Forecast horizon · days").set_value(45.0)
     next(widget for widget in at.number_input if widget.label == "Output interval · days").set_value(0.5)
     next(widget for widget in at.multiselect if widget.label == "Gravitational perturbers").set_value(["Sun", "Earth", "Jupiter"])
@@ -112,3 +114,11 @@ def test_prediction_uses_current_mission_control_widget_values(monkeypatch):
     assert captured["config"].output_step_days == 0.5
     assert captured["config"].perturbers == ("Sun", "Earth", "Jupiter")
     assert captured["config"].ias15_epsilon == 1e-10
+
+
+
+def test_new_session_does_not_silently_select_apophis():
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    assert not at.exception
+    target = next(widget for widget in at.text_input if widget.key == "mission_control_target_v2")
+    assert target.value == ""
