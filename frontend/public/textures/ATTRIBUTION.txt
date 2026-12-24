@@ -1,0 +1,29 @@
+Planetary visual texture attribution
+
+Texture maps in this folder are from Solar System Scope / INOVE:
+https://www.solarsystemscope.com/textures/
+License: Creative Commons Attribution 4.0 International (CC BY 4.0)
+License URL: https://creativecommons.org/licenses/by/4.0/
+
+The texture collection states that its maps are based on NASA imagery and
+elevation data, with some gaps filled and colors adjusted for visualization.
+The provider notes that the maps are visual representations and are not for
+scientific analysis; gas-giant appearance is representative and can change.
+
+These files are used only as 3D surface appearance assets. Solar Radar's
+positions, velocities, orbital propagation, encounters, and predictions
+continue to come from its Python backend, JPL Horizons, ASSIST, and REBOUND.
+No texture contributes to any scientific calculation.
+
+Files included when downloaded:
+- 2k_sun.jpg
+- 2k_mercury.jpg
+- 2k_venus_atmosphere.jpg
+- 2k_earth_daymap.jpg
+- 2k_earth_clouds.jpg
+- 2k_mars.jpg
+- 2k_jupiter.jpg
+- 2k_saturn.jpg
+- 2k_uranus.jpg
+- 2k_neptune.jpg
+- 2k_saturn_ring_alpha.png
