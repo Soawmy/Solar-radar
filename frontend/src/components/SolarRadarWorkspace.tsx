@@ -155,6 +155,20 @@ export function SolarRadarWorkspace() {
   }, [prediction?.prediction_id]);
 
   useEffect(() => {
+    setEncountersResult(null);
+    setUncertaintyResult(null);
+  }, [prediction?.prediction_id]);
+
+  useEffect(() => {
+    setPrediction(null);
+    setBacktestResult(null);
+    setEncountersResult(null);
+    setUncertaintyResult(null);
+    setResolvedObject(null);
+    setSelectedBodyId(null);
+  }, [targetInput, epochInput, engine, horizonDays, stepDays, physicsMode, perturbers]);
+
+  useEffect(() => {
     if (!isPlaying || !prediction || prediction.samples.length < 2) return;
     let last = performance.now();
     const tick = (now: number) => {
@@ -321,10 +335,82 @@ export function SolarRadarWorkspace() {
     { id: 'system', label: 'System', icon: Server },
   ];
 
+  const exportPredictionCsv = () => {
+    if (!prediction) return;
+    const header = [
+      'designation','engine','integrator','physics_mode','perturbers','epoch_utc','horizon_days','output_step_days',
+      'time_utc','jd_tdb','position_unit','x_au','y_au','z_au','velocity_unit','vx_km_s','vy_km_s','vz_km_s',
+    ];
+    const config = prediction.configuration;
+    const rows = prediction.samples.map((sample) => [
+      prediction.designation,
+      prediction.engine,
+      config?.integrator ?? '',
+      config?.physics_mode ?? '',
+      (config?.perturbers ?? []).join(';'),
+      config?.epoch_utc ?? '',
+      config?.horizon_days ?? '',
+      config?.output_step_days ?? '',
+      sample.time_utc,
+      sample.jd_tdb,
+      prediction.position_unit,
+      sample.target_position_au.x,
+      sample.target_position_au.y,
+      sample.target_position_au.z,
+      prediction.velocity_unit ?? 'km/s',
+      sample.target_velocity_km_s?.vx ?? '',
+      sample.target_velocity_km_s?.vy ?? '',
+      sample.target_velocity_km_s?.vz ?? '',
+    ]);
+    const escape = (value: unknown) => `"${String(value ?? '').replace(/"/g, '""')}"`;
+    const csv = [header, ...rows].map((row) => row.map(escape).join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = `solar-radar-${prediction.designation.replace(/[^A-Za-z0-9_.-]/g, '_')}-prediction.csv`;
+    anchor.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const exportBacktestCsv = () => {
+    if (!backtestResult) return;
+    const header = [
+      'designation','engine','integrator','physics_mode','perturbers','start_epoch_utc','horizon_days','checkpoint_step_days',
+      'time_utc','jd_tdb','elapsed_days','position_residual_au','position_residual_km','velocity_residual_m_s',
+    ];
+    const config = backtestResult.configuration;
+    const rows = backtestResult.checkpoints.map((checkpoint) => [
+      backtestResult.designation,
+      backtestResult.engine,
+      config?.integrator ?? '',
+      config?.physics_mode ?? '',
+      (config?.perturbers ?? []).join(';'),
+      backtestResult.start_epoch_utc,
+      backtestResult.horizon_days,
+      config?.checkpoint_step_days ?? '',
+      checkpoint.time_utc,
+      checkpoint.jd_tdb,
+      checkpoint.elapsed_days,
+      checkpoint.position_residual_au,
+      checkpoint.position_residual_km,
+      checkpoint.velocity_residual_m_s ?? '',
+    ]);
+    const escape = (value: unknown) => `"${String(value ?? '').replace(/"/g, '""')}"`;
+    const csv = [header, ...rows].map((row) => row.map(escape).join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = `solar-radar-${backtestResult.designation.replace(/[^A-Za-z0-9_.-]/g, '_')}-backtest.csv`;
+    anchor.click();
+    URL.revokeObjectURL(url);
+  };
+
   const renderEncounterRow = (row: CloseEncounter, index: number) => (
     <div className="result-row" key={row.encounter_id || `${row.body}-${index}`}>
       <div className="result-main"><span className="result-name">{row.body}</span><span className="result-meta">{new Date(row.epoch_utc).toISOString().replace('T', ' ').slice(0, 16)} UTC</span></div>
-      <div className="result-value">{au(row.min_distance_au, 5)}</div>
+      <div className="result-value">{au(row.min_distance_au, 5)}<div className="result-meta">{row.min_distance_km ? `${row.min_distance_km.toLocaleString(undefined, { maximumFractionDigits: 1 })} km` : 'km unavailable'}</div></div>
       <div className="result-meta">{row.source_label}</div>
     </div>
   );
@@ -342,6 +428,9 @@ export function SolarRadarWorkspace() {
             onKeyDown={(event) => { if (event.key === 'Enter') void generatePrediction(); }}
             placeholder="Object designation · e.g. 2024 YR4"
           />
+          <button className="top-predict" type="button" onClick={() => void resolveTarget()} disabled={isResolving || !targetInput.trim()}>
+            {isResolving ? <><LoaderCircle size={13} className="spin" /> Resolving</> : <><Database size={13} /> Resolve</>}
+          </button>
           <button className="top-predict" type="button" onClick={() => void generatePrediction()} disabled={isPredicting || !targetInput.trim()}>
             {isPredicting ? <><LoaderCircle size={14} className="spin" /> Running</> : <><Target size={13} /> Predict</>}
           </button>
@@ -402,6 +491,7 @@ export function SolarRadarWorkspace() {
                 <div className="perturber-grid">{PERTURBERS.map((name) => <label key={name} className={`perturber-option ${perturbers.includes(name) ? 'checked' : ''}`}><input type="checkbox" checked={perturbers.includes(name)} disabled={name === 'Sun'} onChange={() => togglePerturber(name)} />{name}</label>)}</div>
               </div>}
               {prediction && <div className="last-run"><span className="status-dot good" /> Last run: {prediction.engine.toUpperCase()} · {prediction.samples.length.toLocaleString()} samples</div>}
+              {prediction && <button className="secondary-button full" type="button" onClick={exportPredictionCsv}>Export numerical trajectory CSV</button>}
             </>}
 
             {section === 'display' && <>
@@ -442,6 +532,7 @@ export function SolarRadarWorkspace() {
               <Field label="Checkpoint interval"><select value={checkpointStepDays} onChange={(e) => setCheckpointStepDays(Number(e.target.value))}><option value={1}>1 day</option><option value={3}>3 days</option><option value={7}>7 days</option><option value={15}>15 days</option><option value={30}>30 days</option></select></Field>
               <button className="secondary-button full" type="button" disabled={!targetInput.trim() || isRunningBacktest} onClick={() => void runBacktest()}>{isRunningBacktest ? <><LoaderCircle size={14} className="spin" /> Running backtest…</> : 'Run JPL backtest'}</button>
               {backtestResult && <div className="result-card"><div className="result-card-title">{backtestResult.designation} · {backtestResult.engine.toUpperCase()}</div><div className="result-metric"><span>RMS position residual</span><strong>{backtestResult.summary.rms_position_residual_km.toFixed(3)} km</strong></div><div className="result-metric"><span>Maximum residual</span><strong>{backtestResult.summary.max_position_residual_km.toFixed(3)} km</strong></div><div className="result-metric"><span>Checkpoints</span><strong>{backtestResult.summary.checkpoint_count}</strong></div></div>}
+              {backtestResult && <button className="secondary-button full" type="button" onClick={exportBacktestCsv}>Export backtest CSV</button>}
               <div className="subsection-title space-top">ORBITAL UNCERTAINTY</div>
               <div className="panel-description">Show covariance information only when it is returned by JPL. General position-space covariance propagation is not yet integrated for arbitrary targets.</div>
               <button className="secondary-button full" type="button" disabled={!prediction || isLoadingUncertainty} onClick={() => void loadUncertainty()}>{isLoadingUncertainty ? <><LoaderCircle size={14} className="spin" /> Checking SBDB…</> : 'Check uncertainty availability'}</button>

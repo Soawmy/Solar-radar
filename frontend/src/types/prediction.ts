@@ -161,6 +161,14 @@ export interface BacktestResult {
   residual_classification: string;
   summary: BacktestSummaryStats;
   checkpoints: BacktestCheckpoint[];
+  configuration?: {
+    integrator: string;
+    physics_mode: string;
+    perturbers: string[] | null;
+    horizon_days: number;
+    checkpoint_step_days: number;
+    start_epoch_utc: string;
+  };
   warnings: string[];
   is_demo?: boolean;
 }

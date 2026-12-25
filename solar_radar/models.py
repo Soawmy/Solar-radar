@@ -15,6 +15,10 @@ from typing import Generic, Literal, TypeVar
 import numpy as np
 
 from solar_radar.config import (
+    DEFAULT_ENGINE,
+    DEFAULT_INTEGRATOR,
+    DEFAULT_OUTPUT_STEP_DAYS,
+    DEFAULT_PHYSICS_MODEL,
     DEFAULT_PERTURBERS,
     INTEGRATORS,
     PHYSICS_MODELS,
@@ -92,13 +96,13 @@ class StateVector:
 
 @dataclass(frozen=True)
 class SimulationConfig:
-    integrator: str = "ias15"
+    integrator: str = DEFAULT_INTEGRATOR
     horizon_days: float = 365.25
-    output_step_days: float = 1.0
+    output_step_days: float = DEFAULT_OUTPUT_STEP_DAYS
     perturbers: tuple[str, ...] = DEFAULT_PERTURBERS
     ias15_epsilon: float = 1e-9
-    physics_model: str = "newtonian"
-    engine: str = "rebound"
+    physics_model: str = DEFAULT_PHYSICS_MODEL
+    engine: str = DEFAULT_ENGINE
     non_gravitational_parameters: tuple[float, float, float] = (0.0, 0.0, 0.0)
 
     def __post_init__(self) -> None:

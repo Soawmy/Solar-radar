@@ -72,4 +72,10 @@ export interface ReferenceOrbitSpec {
   visual_radius_scale: number;
   physical_radius_km: number;
   has_rings?: boolean;
+  longitude_ascending_node_deg?: number;
+  argument_perihelion_deg?: number;
+  mean_anomaly_deg?: number;
+  reference_epoch_utc?: string;
+  reference_frame?: string;
+  element_source?: string;
 }

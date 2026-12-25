@@ -67,7 +67,7 @@ def configure_fake_worker(monkeypatch, tmp_path, response=None, returncode=0):
 
 
 def test_existing_engine_remains_default():
-    assert SimulationConfig().engine == "rebound"
+    assert SimulationConfig().engine == "assist"
 
 
 def test_assist_engine_config():

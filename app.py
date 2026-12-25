@@ -14,7 +14,19 @@ import streamlit as st
 from astropy.time import Time
 
 from solar_radar import __version__, backtest_exports, backtesting, encounters, horizons, prediction, visualization
-from solar_radar.config import AU_KM, DEFAULT_PERTURBERS, ENDPOINTS, FRAME, SECONDS_PER_DAY, TIME_SCALE, UNITS
+from solar_radar.config import (
+    AU_KM,
+    DEFAULT_ENGINE,
+    DEFAULT_INTEGRATOR,
+    DEFAULT_PHYSICS_MODEL,
+    DEFAULT_PERTURBERS,
+    ENDPOINTS,
+    FRAME,
+    SECONDS_PER_DAY,
+    TIME_SCALE,
+    UNITS,
+    load_object_nongrav_parameters,
+)
 from solar_radar.models import Result, SimulationConfig, Status
 from solar_radar.sources import nasa
 from solar_radar.timescales import utc_to_jd_tdb
@@ -290,6 +302,7 @@ with st.sidebar:
     physics_model = st.selectbox(
         "Physics model",
         options=("gr_full", "newtonian"),
+        index=1 if DEFAULT_PHYSICS_MODEL == "newtonian" else 0,
         format_func=(
             (lambda value: "Newtonian + EIH relativity" if value == "gr_full" else "Newtonian · EIH disabled")
             if engine == "assist"
@@ -308,7 +321,7 @@ with st.sidebar:
             "REBOUND integrates the selected massive bodies as point-mass perturbers. "
             "The relativistic option adds REBOUNDx gr_full."
         )
-    integrator = st.selectbox("Integrator", options=("ias15",), key="prediction_integrator")
+    integrator = st.selectbox("Integrator", options=(DEFAULT_INTEGRATOR,), key="prediction_integrator")
     horizon_days = st.number_input("Forecast horizon · days", min_value=1.0, max_value=36525.0, value=30.0, step=1.0, key="prediction_horizon")
     output_step_days = st.number_input("Output interval · days", min_value=0.01, max_value=30.0, value=0.25, step=0.25, key="prediction_step")
     if engine == "assist":
@@ -351,15 +364,9 @@ with st.sidebar:
     normalized_designation = designation.strip().casefold()
     non_grav = (0.0, 0.0, 0.0)
     if normalized_designation in {"99942", "apophis"} and engine == "assist":
-        cached_sbdb = Path.home() / ".cache" / "solar-radar-assist" / "sbdb" / "99942_covariance.json"
-        if cached_sbdb.is_file():
-            try:
-                payload = json.loads(cached_sbdb.read_text())
-                fitted = {str(item.get("name", "")).upper(): float(item["value"]) for item in payload.get("model_parameters", []) if isinstance(item, dict) and str(item.get("name", "")).upper() in {"A1", "A2", "A3"} and item.get("value") is not None}
-                if "A1" in fitted and "A2" in fitted:
-                    non_grav = (fitted["A1"], fitted["A2"], fitted.get("A3", 0.0))
-            except (OSError, ValueError, TypeError, KeyError):
-                non_grav = (0.0, 0.0, 0.0)
+        loaded_parameters, _ = load_object_nongrav_parameters(designation)
+        if loaded_parameters is not None:
+            non_grav = loaded_parameters
 
     config = SimulationConfig(
         integrator=integrator,

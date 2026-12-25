@@ -15,7 +15,7 @@ from solar_radar.models import (
 )
 from solar_radar.sources import mpc, nasa
 
-CFG = SimulationConfig()
+CFG = SimulationConfig(engine="rebound")
 J2000 = 2451545.0
 
 STUBS = {

@@ -227,3 +227,11 @@ node_modules/
 frontend/node_modules/
 frontend/dist/
 frontend/.env.local
+frontend/.env.*.local
+
+# Local scientific/runtime caches and generated data
+.venv*/
+venv*/
+ephemeris/
+*.sqlite
+*.sqlite3

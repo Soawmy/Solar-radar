@@ -1,12 +1,12 @@
 # PROJECT_STATE: Solar Radar
 
-**Current status:** V1 scientific core release gate passed; final UI design/visual acceptance remains.
-**Last updated:** 2026-12-04
-**Current branch:** `feature/jpl-horizons`
+**Current status:** React/FastAPI remediation in progress on the requested fix branch.
+**Last updated:** 2026-12-25
+**Current branch:** `fix/complete-solar-radar-remediation`
 
 ## Product objective
 
-A no-paid-API, physics-based asteroid trajectory application. JPL Horizons supplies an initial state; ASSIST or REBOUND performs the numerical propagation; Plotly displays the computed trajectory and its context. No AI/ML-generated positions are permitted.
+A no-paid-API, physics-based asteroid trajectory application. JPL Horizons supplies an initial state; ASSIST or REBOUND performs the numerical propagation; the React/Three.js interface displays the computed trajectory and its context. A Streamlit interface remains a legacy fallback. No AI/ML-generated positions are permitted.
 
 ## Implemented
 

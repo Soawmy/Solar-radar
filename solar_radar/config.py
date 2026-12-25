@@ -5,6 +5,8 @@ JPL endpoints are queried on demand by the application.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
+from pathlib import Path
 
 
 @dataclass(frozen=True)
@@ -63,6 +65,10 @@ TIME_SCALE = "TDB"
 
 INTEGRATORS = ("ias15", "trace", "mercurius", "whfast")  # verified on REBOUND 5.2.3
 PHYSICS_MODELS = ("newtonian", "gr_full")
+DEFAULT_ENGINE = "assist"
+DEFAULT_INTEGRATOR = "ias15"
+DEFAULT_PHYSICS_MODEL = "newtonian"
+DEFAULT_OUTPUT_STEP_DAYS = 1.0
 DEFAULT_PERTURBERS = (
     "Sun", "Mercury", "Venus", "Earth", "Moon",
     "Mars", "Jupiter", "Saturn", "Uranus", "Neptune",
@@ -106,3 +112,85 @@ REBOUND_MASSES_MSUN = {
     name: gm / GM_KM3_S2["Sun"]
     for name, gm in GM_KM3_S2.items()
 }
+
+
+def load_object_nongrav_parameters(
+    designation: str,
+) -> tuple[tuple[float, float, float] | None, dict]:
+    """Load provenance-aware JPL SBDB non-gravitational parameters.
+
+    Currently this supports only Apophis (99942) from the documented cache
+    created by Solar Radar's ASSIST workflow. Arbitrary designations never
+    inherit these object-specific values.
+    """
+    clean = designation.strip().casefold()
+    if clean not in {"99942", "apophis"}:
+        return None, {
+            "available": False,
+            "reason": "Non-gravitational parameters are not approved for this object.",
+        }
+
+    cache = (
+        Path.home()
+        / ".cache"
+        / "solar-radar-assist"
+        / "sbdb"
+        / "99942_covariance.json"
+    )
+    if not cache.is_file():
+        return None, {
+            "available": False,
+            "reason": "No Apophis A1/A2/A3 parameter cache is available.",
+            "cache_path": str(cache),
+        }
+
+    try:
+        payload = json.loads(cache.read_text())
+        parameters = {
+            str(item["name"]).upper(): item
+            for item in payload.get("model_parameters", [])
+            if isinstance(item, dict) and item.get("name")
+        }
+        units = {
+            name: str(parameters[name].get("units") or "")
+            for name in ("A1", "A2", "A3")
+            if name in parameters
+        }
+        if "A1" not in parameters or "A2" not in parameters:
+            return None, {
+                "available": False,
+                "reason": "Apophis cache lacks A1/A2 or has unsupported units.",
+                "cache_path": str(cache),
+            }
+        a1 = float(parameters["A1"]["value"])
+        a2 = float(parameters["A2"]["value"]) if "A2" in parameters else 0.0
+        a3 = float(parameters["A3"]["value"]) if "A3" in parameters else 0.0
+        if units.get("A1") != "au/d^2" or units.get("A3", "au/d^2") != "au/d^2":
+            return None, {
+                "available": False,
+                "reason": "Apophis cache parameter units are unsupported.",
+                "cache_path": str(cache),
+            }
+        epoch = payload.get("covariance_epoch_jd_tdb")
+        if epoch is None:
+            return None, {
+                "available": False,
+                "reason": "Apophis cache has no parameter/covariance epoch.",
+                "cache_path": str(cache),
+            }
+        return (a1, a2, a3), {
+            "available": True,
+            "designation": "99942",
+            "epoch_jd_tdb": float(epoch),
+            "time_scale": "TDB",
+            "units": "AU/day^2",
+            "parameters": {"A1": a1, "A2": a2, "A3": a3},
+            "source": "JPL SBDB cached model_parameters",
+            "cache_path": str(cache),
+        }
+    except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+        return None, {
+            "available": False,
+            "reason": f"Apophis cache could not be validated: {type(exc).__name__}",
+            "cache_path": str(cache),
+        }

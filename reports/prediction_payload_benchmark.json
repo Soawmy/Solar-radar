@@ -1,0 +1,35 @@
+{
+  "benchmark": "prediction_payload_interpolation",
+  "sizes": [
+    {
+      "samples": 20000,
+      "before_seconds": 1.13165,
+      "after_seconds": 0.054825,
+      "before_peak_mib": 6.876,
+      "after_peak_mib": 6.252,
+      "before_result_samples": 20000,
+      "after_result_samples": 20000,
+      "speedup": 20.64
+    },
+    {
+      "samples": 50000,
+      "before_seconds": 8.334888,
+      "after_seconds": 0.135218,
+      "before_peak_mib": 17.192,
+      "after_peak_mib": 15.666,
+      "before_result_samples": 50000,
+      "after_result_samples": 50000,
+      "speedup": 61.64
+    },
+    {
+      "samples": 250000,
+      "before_seconds": 205.055664,
+      "after_seconds": 0.822417,
+      "before_peak_mib": 85.868,
+      "after_peak_mib": 78.238,
+      "before_result_samples": 250000,
+      "after_result_samples": 250000,
+      "speedup": 249.33
+    }
+  ]
+}

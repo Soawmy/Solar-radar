@@ -141,19 +141,63 @@ export function buildReferenceOrbitPoints(
   const a = spec.semi_major_axis_au;
   const e = spec.eccentricity;
   const incRad = (spec.inclination_deg * Math.PI) / 180;
+  const nodeRad = ((spec.longitude_ascending_node_deg ?? 0) * Math.PI) / 180;
+  const periRad = ((spec.argument_perihelion_deg ?? 0) * Math.PI) / 180;
+  const cosNode = Math.cos(nodeRad);
+  const sinNode = Math.sin(nodeRad);
+  const cosPeri = Math.cos(periRad);
+  const sinPeri = Math.sin(periRad);
   const cosI = Math.cos(incRad);
   const sinI = Math.sin(incRad);
+  const rotateX = cosNode * cosPeri - sinNode * sinPeri * cosI;
+  const rotateY = -cosNode * sinPeri - sinNode * cosPeri * cosI;
+  const rotateZ = sinPeri * sinI;
+  const secondX = sinNode * cosPeri + cosNode * sinPeri * cosI;
+  const secondY = -sinNode * sinPeri + cosNode * cosPeri * cosI;
+  const secondZ = cosPeri * sinI;
+  void unitsPerAu;
 
   for (let i = 0; i <= segments; i++) {
     const E = (i / segments) * Math.PI * 2;
     const xOrb = a * (Math.cos(E) - e);
     const yOrb = a * Math.sqrt(1 - e * e) * Math.sin(E);
     const ecliptic: Vector3AU = {
-      x: xOrb,
-      y: yOrb * cosI,
-      z: yOrb * sinI,
+      x: rotateX * xOrb + rotateY * yOrb,
+      y: secondX * xOrb + secondY * yOrb,
+      z: rotateZ * xOrb + secondZ * yOrb,
     };
     pts.push(eclipticToThreePosition(ecliptic, unitsPerAu));
   }
   return pts;
+}
+
+export function buildReferenceOrbitPositionAtEpoch(
+  spec: ReferenceOrbitSpec,
+): Vector3AU {
+  const a = spec.semi_major_axis_au;
+  const e = spec.eccentricity;
+  const Mdeg = spec.mean_anomaly_deg ?? 0;
+  const M = ((Mdeg * Math.PI) / 180) % (Math.PI * 2);
+  let E = M;
+  for (let iteration = 0; iteration < 12; iteration += 1) {
+    E -= (E - e * Math.sin(E) - M) / (1 - e * Math.cos(E));
+  }
+  const xOrb = a * (Math.cos(E) - e);
+  const yOrb = a * Math.sqrt(1 - e * e) * Math.sin(E);
+  const i = ((spec.inclination_deg * Math.PI) / 180);
+  const node = ((spec.longitude_ascending_node_deg ?? 0) * Math.PI) / 180;
+  const peri = ((spec.argument_perihelion_deg ?? 0) * Math.PI) / 180;
+  const cosNode = Math.cos(node);
+  const sinNode = Math.sin(node);
+  const cosPeri = Math.cos(peri);
+  const sinPeri = Math.sin(peri);
+  const cosI = Math.cos(i);
+  const sinI = Math.sin(i);
+  return {
+    x: (cosNode * cosPeri - sinNode * sinPeri * cosI) * xOrb
+      + (-cosNode * sinPeri - sinNode * cosPeri * cosI) * yOrb,
+    y: (sinNode * cosPeri + cosNode * sinPeri * cosI) * xOrb
+      + (-sinNode * sinPeri + cosNode * cosPeri * cosI) * yOrb,
+    z: (sinPeri * sinI) * xOrb + (cosPeri * sinI) * yOrb,
+  };
 }

@@ -37,11 +37,14 @@ const TEXTURE_PATHS: Partial<Record<PlanetKey, string>> = {
 
 function useLocalTexture(path: string | null) {
   const [texture, setTexture] = useState<THREE.Texture | null>(null);
+  const [loaded, setLoaded] = useState(false);
   useEffect(() => {
     if (!path) {
       setTexture(null);
+      setLoaded(true);
       return;
     }
+    setLoaded(false);
     let active = true;
     const loader = new THREE.TextureLoader();
     const loaded = loader.load(
@@ -55,11 +58,17 @@ function useLocalTexture(path: string | null) {
         asset.minFilter = THREE.LinearMipmapLinearFilter;
         asset.magFilter = THREE.LinearFilter;
         asset.needsUpdate = true;
-        if (active) setTexture(asset);
+        if (active) {
+          setTexture(asset);
+          setLoaded(true);
+        }
       },
       undefined,
       () => {
-        if (active) setTexture(null);
+        if (active) {
+          setTexture(null);
+          setLoaded(true);
+        }
         console.warn(`[Solar Radar] Optional visual texture unavailable: ${path}`);
       },
     );
@@ -68,7 +77,7 @@ function useLocalTexture(path: string | null) {
       loaded.dispose();
     };
   }, [path]);
-  return texture;
+  return { texture, loaded };
 }
 
 export function CelestialBodyMesh({
@@ -84,30 +93,38 @@ export function CelestialBodyMesh({
   showLabel,
   onSelect,
 }: CelestialBodyMeshProps) {
+  const localMapState = useLocalTexture(planetKey ? TEXTURE_PATHS[planetKey] ?? null : null);
+  const cloudMapState = useLocalTexture(planetKey === 'Earth' ? '/textures/2k_earth_clouds.jpg' : null);
+  const saturnRingMapState = useLocalTexture(hasRings && planetKey === 'Saturn' ? '/textures/2k_saturn_ring_alpha.png' : null);
+  const localMap = localMapState.texture;
+  const cloudMap = cloudMapState.texture;
+  const saturnRingMap = saturnRingMapState.texture;
   const textureSet = useMemo(
-    () => (isTarget ? getAsteroidTextureSet() : getPlanetTextureSet(planetKey ?? 'Mercury')),
-    [isTarget, planetKey],
+    () => {
+      if (!localMapState.loaded || localMap) return null;
+      return isTarget
+        ? getAsteroidTextureSet()
+        : getPlanetTextureSet(planetKey ?? 'Mercury');
+    },
+    [isTarget, localMap, localMapState.loaded, planetKey],
   );
-  const localMap = useLocalTexture(planetKey ? TEXTURE_PATHS[planetKey] ?? null : null);
-  const cloudMap = useLocalTexture(planetKey === 'Earth' ? '/textures/2k_earth_clouds.jpg' : null);
-  const saturnRingMap = useLocalTexture(hasRings && planetKey === 'Saturn' ? '/textures/2k_saturn_ring_alpha.png' : null);
   const ringTexture = useMemo(
-    () => (hasRings ? getSaturnRingTexture(planetKey === 'Uranus' ? 'uranus' : 'saturn') : null),
-    [hasRings, planetKey],
+    () => (hasRings && !saturnRingMap ? getSaturnRingTexture(planetKey === 'Uranus' ? 'uranus' : 'saturn') : null),
+    [hasRings, planetKey, saturnRingMap],
   );
   const labelTexture = useMemo(
     () => (showLabel ? getBodyLabelTexture(label, isTarget, selected) : null),
     [showLabel, label, isTarget, selected],
   );
-  const map = localMap ?? textureSet.map;
+  const map = localMap ?? textureSet?.map ?? null;
 
   const planetMaterial = useMemo(() => {
     if (isSun || isTarget) return null;
     const material = new THREE.MeshStandardMaterial({
       map,
-      bumpMap: localMap ? undefined : textureSet.bumpMap,
+      bumpMap: localMap ? undefined : textureSet?.bumpMap,
       bumpScale: localMap ? 0 : (planetKey === 'Mercury' || planetKey === 'Mars' ? 0.055 : 0.018),
-      roughnessMap: localMap ? undefined : textureSet.roughnessMap,
+      roughnessMap: localMap ? undefined : textureSet?.roughnessMap,
       roughness: planetKey === 'Earth' ? 0.78 : 0.88,
       metalness: 0.0,
     });
@@ -170,7 +187,7 @@ export function CelestialBodyMesh({
         <group onClick={pick}>
           <mesh scale={[1.25, 0.85, 1]}>
             <dodecahedronGeometry args={[radius, 2]} />
-            <meshStandardMaterial map={map} bumpMap={textureSet.bumpMap} bumpScale={0.08} roughness={0.96} metalness={0.02} />
+            <meshStandardMaterial map={map} bumpMap={textureSet?.bumpMap} bumpScale={0.08} roughness={0.96} metalness={0.02} />
           </mesh>
           <mesh rotation={[Math.PI / 2, 0, 0]}>
             <ringGeometry args={[radius * 2.15, radius * 2.42, 64]} />

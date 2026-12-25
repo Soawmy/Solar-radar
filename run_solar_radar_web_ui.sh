@@ -15,12 +15,12 @@ cleanup() {
 trap cleanup INT TERM EXIT
 
 if [[ ! -d "$ROOT/frontend/node_modules" ]]; then
-  echo "Frontend dependencies are missing. Run the installer first."
+  echo "Frontend dependencies are missing. Run: cd frontend && npm install"
   exit 2
 fi
 
 if ! python -c 'import fastapi, uvicorn' >/dev/null 2>&1; then
-  echo "FastAPI/Uvicorn are missing. Run the installer first."
+  echo "FastAPI/Uvicorn are missing. Run: python -m pip install -r requirements.txt"
   exit 2
 fi
 

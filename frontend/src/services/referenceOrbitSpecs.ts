@@ -1,6 +1,9 @@
 import type { ReferenceOrbitSpec } from '../types/astronomy';
 
-// J2000 orbital elements used only for faint reference orbit guide curves.
+// Approximate heliocentric J2000 mean elements used only for faint reference orbit guide curves.
+// Source: JPL Solar System Dynamics, "Approximate Positions of the Planets".
+// https://ssd.jpl.nasa.gov/planets/approx_pos.html
+// These are static visual reference elements, not the live ephemeris source.
 // Current body positions are always supplied by the live JPL ephemeris API.
 export const PLANET_REFERENCE_SPECS: ReferenceOrbitSpec[] = [
   {
@@ -12,6 +15,12 @@ export const PLANET_REFERENCE_SPECS: ReferenceOrbitSpec[] = [
     color_hex: '#a8a29e',
     visual_radius_scale: 0.14,
     physical_radius_km: 2439.7,
+    longitude_ascending_node_deg: 48.331,
+    argument_perihelion_deg: 77.456,
+    mean_anomaly_deg: 252.251,
+    reference_epoch_utc: '2000-01-01T12:00:00Z',
+    reference_frame: 'J2000 ecliptic',
+    element_source: 'JPL approximate planetary positions',
   },
   {
     key: 'Venus',
@@ -22,6 +31,12 @@ export const PLANET_REFERENCE_SPECS: ReferenceOrbitSpec[] = [
     color_hex: '#e2b872',
     visual_radius_scale: 0.22,
     physical_radius_km: 6051.8,
+    longitude_ascending_node_deg: 76.680,
+    argument_perihelion_deg: 131.533,
+    mean_anomaly_deg: 181.979,
+    reference_epoch_utc: '2000-01-01T12:00:00Z',
+    reference_frame: 'J2000 ecliptic',
+    element_source: 'JPL approximate planetary positions',
   },
   {
     key: 'Earth',
@@ -32,6 +47,12 @@ export const PLANET_REFERENCE_SPECS: ReferenceOrbitSpec[] = [
     color_hex: '#3b82f6',
     visual_radius_scale: 0.24,
     physical_radius_km: 6371.0,
+    longitude_ascending_node_deg: 348.739,
+    argument_perihelion_deg: 114.207,
+    mean_anomaly_deg: 355.453,
+    reference_epoch_utc: '2000-01-01T12:00:00Z',
+    reference_frame: 'J2000 ecliptic',
+    element_source: 'JPL approximate planetary positions',
   },
   {
     key: 'Mars',
@@ -42,6 +63,12 @@ export const PLANET_REFERENCE_SPECS: ReferenceOrbitSpec[] = [
     color_hex: '#d96b43',
     visual_radius_scale: 0.18,
     physical_radius_km: 3389.5,
+    longitude_ascending_node_deg: 49.558,
+    argument_perihelion_deg: 286.502,
+    mean_anomaly_deg: 19.373,
+    reference_epoch_utc: '2000-01-01T12:00:00Z',
+    reference_frame: 'J2000 ecliptic',
+    element_source: 'JPL approximate planetary positions',
   },
   {
     key: 'Jupiter',
@@ -52,6 +79,12 @@ export const PLANET_REFERENCE_SPECS: ReferenceOrbitSpec[] = [
     color_hex: '#d6a87c',
     visual_radius_scale: 0.56,
     physical_radius_km: 69911,
+    longitude_ascending_node_deg: 100.464,
+    argument_perihelion_deg: 273.877,
+    mean_anomaly_deg: 20.020,
+    reference_epoch_utc: '2000-01-01T12:00:00Z',
+    reference_frame: 'J2000 ecliptic',
+    element_source: 'JPL approximate planetary positions',
   },
   {
     key: 'Saturn',
@@ -63,6 +96,12 @@ export const PLANET_REFERENCE_SPECS: ReferenceOrbitSpec[] = [
     visual_radius_scale: 0.48,
     physical_radius_km: 58232,
     has_rings: true,
+    longitude_ascending_node_deg: 113.665,
+    argument_perihelion_deg: 339.392,
+    mean_anomaly_deg: 317.020,
+    reference_epoch_utc: '2000-01-01T12:00:00Z',
+    reference_frame: 'J2000 ecliptic',
+    element_source: 'JPL approximate planetary positions',
   },
   {
     key: 'Uranus',
@@ -74,6 +113,12 @@ export const PLANET_REFERENCE_SPECS: ReferenceOrbitSpec[] = [
     visual_radius_scale: 0.34,
     physical_radius_km: 25362,
     has_rings: true,
+    longitude_ascending_node_deg: 74.006,
+    argument_perihelion_deg: 96.998,
+    mean_anomaly_deg: 142.590,
+    reference_epoch_utc: '2000-01-01T12:00:00Z',
+    reference_frame: 'J2000 ecliptic',
+    element_source: 'JPL approximate planetary positions',
   },
   {
     key: 'Neptune',
@@ -84,5 +129,11 @@ export const PLANET_REFERENCE_SPECS: ReferenceOrbitSpec[] = [
     color_hex: '#3b66f5',
     visual_radius_scale: 0.33,
     physical_radius_km: 24622,
+    longitude_ascending_node_deg: 131.784,
+    argument_perihelion_deg: 273.187,
+    mean_anomaly_deg: 259.883,
+    reference_epoch_utc: '2000-01-01T12:00:00Z',
+    reference_frame: 'J2000 ecliptic',
+    element_source: 'JPL approximate planetary positions',
   },
 ];

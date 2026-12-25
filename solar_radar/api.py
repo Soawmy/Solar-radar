@@ -10,6 +10,8 @@ import math
 import os
 import platform
 import subprocess
+import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -24,24 +26,39 @@ from pydantic import BaseModel, Field
 from solar_radar import backtesting, encounters, horizons, prediction, sbdb
 from solar_radar.config import (
     AU_KM,
+    DEFAULT_ENGINE,
+    DEFAULT_INTEGRATOR,
+    DEFAULT_PHYSICS_MODEL,
     DEFAULT_PERTURBERS,
     FRAME,
     INTEGRATORS,
     PHYSICS_MODELS,
     SECONDS_PER_DAY,
+    load_object_nongrav_parameters,
 )
 from solar_radar.models import SimulationConfig
 from solar_radar.sources.nasa import fetch_close_approach_reference
 
 API_VERSION = "1.0.0"
 MAX_OUTPUT_SAMPLES = 250_000
+MAX_VISUALIZATION_SAMPLES = 20_000
 MAX_BACKTEST_CHECKPOINTS = 50
 MAX_HORIZON_DAYS = 36_525.0
+MAX_RETAINED_RESULTS = 64
+RESULT_TTL_SECONDS = 30 * 60
+MAX_CONCURRENT_EXPENSIVE_REQUESTS = 2
 
 app = FastAPI(title="Solar Radar API", version=API_VERSION)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[x.strip() for x in os.getenv("SOLAR_RADAR_CORS_ORIGINS", "*").split(",") if x.strip()],
+    allow_origins=[
+        x.strip()
+        for x in os.getenv(
+            "SOLAR_RADAR_CORS_ORIGINS",
+            "http://localhost:3000,http://127.0.0.1:3000",
+        ).split(",")
+        if x.strip()
+    ],
     allow_credentials=False,
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["*"],
@@ -49,6 +66,27 @@ app.add_middleware(
 
 _predictions: dict[str, dict] = {}
 _backtests: dict[str, dict] = {}
+_result_lock = threading.Lock()
+_expensive_request_slots = threading.BoundedSemaphore(MAX_CONCURRENT_EXPENSIVE_REQUESTS)
+_request_timestamps: dict[str, list[float]] = {}
+_request_lock = threading.Lock()
+RATE_LIMIT_WINDOW_SECONDS = 60.0
+RATE_LIMIT_MAX_REQUESTS = 30
+
+
+@app.middleware("http")
+async def bounded_request_rate_limit(request, call_next):
+    if request.url.path == "/api/v1/health":
+        return await call_next(request)
+    client = request.client.host if request.client else "unknown"
+    now = time.monotonic()
+    with _request_lock:
+        timestamps = _request_timestamps.setdefault(client, [])
+        timestamps[:] = [value for value in timestamps if now - value < RATE_LIMIT_WINDOW_SECONDS]
+        if len(timestamps) >= RATE_LIMIT_MAX_REQUESTS:
+            raise HTTPException(status_code=429, detail="Request rate limit exceeded. Retry shortly.")
+        timestamps.append(now)
+    return await call_next(request)
 
 
 class PredictionRequest(BaseModel):
@@ -56,10 +94,11 @@ class PredictionRequest(BaseModel):
     epoch_utc: datetime
     horizon_days: float = Field(gt=0, le=MAX_HORIZON_DAYS)
     output_step_days: float = Field(gt=0, le=30)
-    engine: Literal["assist", "rebound"] = "assist"
-    integrator: str = "ias15"
-    physics_mode: Literal["newtonian", "gr_full"] = "newtonian"
+    engine: Literal["assist", "rebound"] = DEFAULT_ENGINE
+    integrator: str = DEFAULT_INTEGRATOR
+    physics_mode: Literal["newtonian", "gr_full"] = DEFAULT_PHYSICS_MODEL
     perturbers: list[str] = Field(default_factory=lambda: list(DEFAULT_PERTURBERS))
+    non_gravitational_parameters: tuple[float, float, float] | None = None
 
 
 class BacktestRequest(BaseModel):
@@ -79,6 +118,29 @@ def _utc_aware(value: datetime) -> datetime:
     return value.astimezone(timezone.utc)
 
 
+def _cleanup_result_storage() -> None:
+    now = time.monotonic()
+    with _result_lock:
+        expired_predictions = [
+            key
+            for key, item in _predictions.items()
+            if now - item.get("_stored_at_monotonic", now) > RESULT_TTL_SECONDS
+        ]
+        expired_backtests = [
+            key
+            for key, item in _backtests.items()
+            if now - item.get("_stored_at_monotonic", now) > RESULT_TTL_SECONDS
+        ]
+        for key in expired_predictions:
+            _predictions.pop(key, None)
+        for key in expired_backtests:
+            _backtests.pop(key, None)
+        while len(_predictions) > MAX_RETAINED_RESULTS:
+            _predictions.pop(next(iter(_predictions)), None)
+        while len(_backtests) > MAX_RETAINED_RESULTS:
+            _backtests.pop(next(iter(_backtests)), None)
+
+
 def _jd_tdb(value: datetime) -> float:
     return float(Time(_utc_aware(value), scale="utc").tdb.jd)
 
@@ -93,10 +155,71 @@ def _xyz(values) -> dict[str, float]:
 
 def _interpolate_vector(trajectory, epoch_jd_tdb: float, values: np.ndarray) -> np.ndarray:
     times = np.asarray(trajectory.times_jd_tdb, dtype=float)
-    return np.asarray(
-        [np.interp(epoch_jd_tdb, times, values[:, axis]) for axis in range(3)],
-        dtype=float,
-    )
+    if times.ndim != 1 or values.shape != (len(times), 3):
+        raise HTTPException(status_code=502, detail="A numerical trajectory contains invalid interpolation data.")
+
+    if len(times) == 1:
+        if not math.isclose(float(times[0]), epoch_jd_tdb, rel_tol=0.0, abs_tol=1e-10):
+            raise HTTPException(status_code=502, detail="A numerical trajectory has no sample at the requested epoch.")
+        return values[0].copy()
+
+    right = int(np.searchsorted(times, epoch_jd_tdb, side="left"))
+    if right == 0:
+        if not math.isclose(float(times[0]), epoch_jd_tdb, rel_tol=0.0, abs_tol=1e-10):
+            raise HTTPException(status_code=502, detail="A requested epoch falls outside an available trajectory.")
+        return values[0].copy()
+    if right == len(times):
+        if not math.isclose(float(times[-1]), epoch_jd_tdb, rel_tol=0.0, abs_tol=1e-10):
+            raise HTTPException(status_code=502, detail="A requested epoch falls outside an available trajectory.")
+        return values[-1].copy()
+
+    left = right - 1
+    left_time = float(times[left])
+    span = float(times[right] - times[left])
+    if span <= 0:
+        raise HTTPException(status_code=502, detail="A numerical trajectory has non-increasing timestamps.")
+    alpha = (epoch_jd_tdb - left_time) / span
+    return values[left] + alpha * (values[right] - values[left])
+
+
+def _sample_vector_at_times(
+    source_times: np.ndarray,
+    source_values: np.ndarray,
+    target_times: np.ndarray,
+) -> np.ndarray:
+    source_times = np.asarray(source_times, dtype=float)
+    source_values = np.asarray(source_values, dtype=float)
+    if source_times.ndim != 1 or source_values.shape != (len(source_times), 3):
+        raise HTTPException(status_code=502, detail="A numerical trajectory contains invalid vector data.")
+    if len(source_times) == 0:
+        raise HTTPException(status_code=502, detail="A numerical trajectory is empty.")
+
+    if len(source_times) == len(target_times) and np.array_equal(source_times, target_times):
+        return source_values
+
+    if len(source_times) == 1:
+        out = np.empty((len(target_times), 3), dtype=float)
+        if np.all(np.isclose(target_times, source_times[0], rtol=0.0, atol=1e-10)):
+            out[:] = source_values[0]
+            return out
+        raise HTTPException(status_code=502, detail="A numerical trajectory cannot be matched to the target timestamps.")
+
+    if np.any(np.diff(source_times) <= 0):
+        raise HTTPException(status_code=502, detail="A numerical trajectory has non-increasing timestamps.")
+    if target_times[0] < source_times[0] - 1e-10 or target_times[-1] > source_times[-1] + 1e-10:
+        raise HTTPException(status_code=502, detail="A requested epoch falls outside an available trajectory.")
+
+    right = np.searchsorted(source_times, target_times, side="left")
+    exact_left = target_times == source_times[np.minimum(right, len(source_times) - 1)]
+    right = np.clip(right, 1, len(source_times) - 1)
+    left = right - 1
+    spans = source_times[right] - source_times[left]
+    alphas = (target_times - source_times[left]) / spans
+    out = source_values[left] + alphas[:, None] * (source_values[right] - source_values[left])
+    if np.any(exact_left):
+        exact_indices = np.minimum(np.searchsorted(source_times, target_times[exact_left], side="left"), len(source_times) - 1)
+        out[exact_left] = source_values[exact_indices]
+    return out
 
 
 def _build_prediction_payload(designation: str, engine: str, config: SimulationConfig, output, epoch_utc: datetime) -> dict:
@@ -120,12 +243,39 @@ def _build_prediction_payload(designation: str, engine: str, config: SimulationC
 
     sun_positions = np.asarray(sun.positions_au, dtype=float)
     sun_velocities = np.asarray(sun.velocities_au_per_day, dtype=float)
+    sun_times = np.asarray(sun.times_jd_tdb, dtype=float)
+    sun_positions_display = _sample_vector_at_times(sun_times, sun_positions, times)
+    sun_velocities_display = _sample_vector_at_times(
+        sun_times,
+        sun_velocities,
+        times,
+    )
+
+    perturber_vectors: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    for item in perturbers:
+        name = item.designation.strip()
+        if name.casefold() == "sun":
+            continue
+        item_times = np.asarray(item.times_jd_tdb, dtype=float)
+        item_positions = np.asarray(item.positions_au, dtype=float)
+        perturber_vectors[name] = (
+            _sample_vector_at_times(item_times, item_positions, times),
+            item_positions,
+        )
+
+    if len(times) > MAX_VISUALIZATION_SAMPLES:
+        output_indices = np.unique(
+            np.linspace(0, len(times) - 1, MAX_VISUALIZATION_SAMPLES, dtype=int)
+        )
+    else:
+        output_indices = np.arange(len(times), dtype=int)
 
     samples = []
     utc_values = Time(times, format="jd", scale="tdb").utc.isot
-    for index, epoch in enumerate(times):
-        sun_pos = _interpolate_vector(sun, float(epoch), sun_positions)
-        sun_vel = _interpolate_vector(sun, float(epoch), sun_velocities)
+    for index in output_indices:
+        epoch = float(times[index])
+        sun_pos = sun_positions_display[index]
+        sun_vel = sun_velocities_display[index]
         target_pos_rel = target_positions[index] - sun_pos
         target_vel_rel_km_s = (target_velocities[index] - sun_vel) * AU_KM / SECONDS_PER_DAY
 
@@ -134,8 +284,7 @@ def _build_prediction_payload(designation: str, engine: str, config: SimulationC
             name = item.designation.strip()
             if name.casefold() == "sun":
                 continue
-            item_positions = np.asarray(item.positions_au, dtype=float)
-            item_pos = _interpolate_vector(item, float(epoch), item_positions)
+            item_pos = perturber_vectors[name][0][index]
             planetary[name] = _xyz(item_pos - sun_pos)
 
         samples.append({
@@ -150,6 +299,7 @@ def _build_prediction_payload(designation: str, engine: str, config: SimulationC
             "planetary_positions_au": planetary,
         })
 
+    _, nongrav_provenance = load_object_nongrav_parameters(designation)
     created = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     prediction_id = str(uuid.uuid4())
     display_frame = f"{target.frame}; display vectors translated to Sun-relative coordinates"
@@ -174,12 +324,30 @@ def _build_prediction_payload(designation: str, engine: str, config: SimulationC
             "horizon_days": float(config.horizon_days),
             "output_step_days": float(config.output_step_days),
             "epoch_utc": _utc_aware(epoch_utc).isoformat().replace("+00:00", "Z"),
+            "non_gravitational_parameters": {
+                "A1": config.non_gravitational_parameters[0],
+                "A2": config.non_gravitational_parameters[1],
+                "A3": config.non_gravitational_parameters[2],
+                "units": "AU/day^2",
+                "provenance": nongrav_provenance,
+            },
         },
         "samples": samples,
-        "warnings": ["Planet and target coordinates are displayed relative to the simulated Sun state. Stored numerical integration states remain in the stated barycentric frame."],
+        "warnings": [
+            "Planet and target coordinates are displayed relative to the simulated Sun state. Stored numerical integration states remain in the stated barycentric frame.",
+            "The payload is visualization-resampled to at most 20,000 samples; local encounter calculations use the complete simulation trajectory.",
+        ],
         "is_demo": False,
     }
-    _predictions[prediction_id] = {"payload": payload, "output": output, "config": config, "target": target}
+    _cleanup_result_storage()
+    with _result_lock:
+        _predictions[prediction_id] = {
+            "payload": payload,
+            "output": output,
+            "config": config,
+            "target": target,
+            "_stored_at_monotonic": time.monotonic(),
+        }
     return payload
 
 
@@ -384,6 +552,7 @@ def resolve_object(designation: str = Query(min_length=1, max_length=128), epoch
 
 @app.get("/api/v1/predictions")
 def list_predictions() -> list[dict]:
+    _cleanup_result_storage()
     return [item["payload"] for item in reversed(list(_predictions.values()))]
 
 
@@ -406,6 +575,20 @@ def create_prediction(request: PredictionRequest) -> dict:
     if request.engine == "assist":
         chosen_perturbers = tuple(DEFAULT_PERTURBERS)
 
+    loaded_nongrav, nongrav_provenance = load_object_nongrav_parameters(designation)
+    if request.non_gravitational_parameters is not None:
+        if not loaded_nongrav:
+            raise HTTPException(
+                status_code=422,
+                detail=nongrav_provenance["reason"],
+            )
+        if tuple(request.non_gravitational_parameters) != loaded_nongrav:
+            raise HTTPException(
+                status_code=422,
+                detail="Only provenance-loaded object-specific non-gravitational parameters are accepted.",
+            )
+    nongrav_parameters = loaded_nongrav or (0.0, 0.0, 0.0)
+
     try:
         config = SimulationConfig(
             integrator=request.integrator,
@@ -414,18 +597,25 @@ def create_prediction(request: PredictionRequest) -> dict:
             perturbers=chosen_perturbers,
             physics_model=request.physics_mode,
             engine=request.engine,
+            non_gravitational_parameters=nongrav_parameters,
         )
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    result = prediction.predict(designation, _jd_tdb(request.epoch_utc), config)
-    if not result.ok:
-        raise HTTPException(status_code=502, detail=f"Prediction failed at {result.source}: {result.message}")
-    return _build_prediction_payload(designation, request.engine, config, result.data, request.epoch_utc)
+    if not _expensive_request_slots.acquire(blocking=False):
+        raise HTTPException(status_code=429, detail="Too many expensive simulations are running. Retry shortly.")
+    try:
+        result = prediction.predict(designation, _jd_tdb(request.epoch_utc), config)
+        if not result.ok:
+            raise HTTPException(status_code=502, detail=f"Prediction failed in {result.source}.")
+        return _build_prediction_payload(designation, request.engine, config, result.data, request.epoch_utc)
+    finally:
+        _expensive_request_slots.release()
 
 
 @app.get("/api/v1/predictions/{prediction_id}")
 def get_prediction(prediction_id: str) -> dict:
+    _cleanup_result_storage()
     item = _predictions.get(prediction_id)
     if item is None:
         raise HTTPException(status_code=404, detail="Prediction was not found in this API session.")
@@ -434,6 +624,7 @@ def get_prediction(prediction_id: str) -> dict:
 
 @app.get("/api/v1/predictions/{prediction_id}/encounters")
 def get_prediction_encounters(prediction_id: str, threshold_au: float = Query(default=0.05, gt=0, le=5.0)) -> dict:
+    _cleanup_result_storage()
     item = _predictions.get(prediction_id)
     if item is None:
         raise HTTPException(status_code=404, detail="Prediction was not found in this API session.")
@@ -493,6 +684,7 @@ def get_prediction_encounters(prediction_id: str, threshold_au: float = Query(de
 
 @app.get("/api/v1/predictions/{prediction_id}/uncertainty")
 def get_prediction_uncertainty(prediction_id: str) -> dict:
+    _cleanup_result_storage()
     item = _predictions.get(prediction_id)
     if item is None:
         raise HTTPException(status_code=404, detail="Prediction was not found in this API session.")
@@ -519,7 +711,8 @@ def get_prediction_uncertainty(prediction_id: str) -> dict:
 
 @app.get("/api/v1/backtests")
 def list_backtests() -> list[dict]:
-    return [item for item in reversed(list(_backtests.values()))]
+    _cleanup_result_storage()
+    return [item["payload"] for item in reversed(list(_backtests.values()))]
 
 
 @app.post("/api/v1/backtests")
@@ -570,9 +763,14 @@ def create_backtest(request: BacktestRequest) -> dict:
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    result = backtesting.run_backtest(designation, _jd_tdb(request.start_epoch_utc), config, checkpoints)
-    if not result.ok:
-        raise HTTPException(status_code=502, detail=f"Backtest failed: {result.message}")
+    if not _expensive_request_slots.acquire(blocking=False):
+        raise HTTPException(status_code=429, detail="Too many expensive simulations are running. Retry shortly.")
+    try:
+        result = backtesting.run_backtest(designation, _jd_tdb(request.start_epoch_utc), config, checkpoints)
+        if not result.ok:
+            raise HTTPException(status_code=502, detail="Backtest failed in the numerical pipeline.")
+    finally:
+        _expensive_request_slots.release()
 
     report = result.data
     position_errors = np.asarray([point.position_error_km for point in report.points], dtype=float)
@@ -597,6 +795,14 @@ def create_backtest(request: BacktestRequest) -> dict:
         "status": "completed",
         "start_epoch_utc": _utc_aware(request.start_epoch_utc).isoformat().replace("+00:00", "Z"),
         "horizon_days": float(request.horizon_days),
+        "configuration": {
+            "integrator": config.integrator,
+            "physics_mode": config.physics_model,
+            "perturbers": list(config.perturbers) if request.engine == "rebound" else None,
+            "horizon_days": float(request.horizon_days),
+            "checkpoint_step_days": float(request.checkpoint_step_days),
+            "start_epoch_utc": _utc_aware(request.start_epoch_utc).isoformat().replace("+00:00", "Z"),
+        },
         "coordinate_frame": FRAME,
         "origin": "Solar System barycentre",
         "reference_source": "JPL Horizons ephemeris states",
@@ -613,13 +819,19 @@ def create_backtest(request: BacktestRequest) -> dict:
         "warnings": ["These are comparisons against JPL Horizons ephemeris states, not independent observations or proof of real-world forecast accuracy."],
         "is_demo": False,
     }
-    _backtests[backtest_id] = payload
+    _cleanup_result_storage()
+    with _result_lock:
+        _backtests[backtest_id] = {
+            "payload": payload,
+            "_stored_at_monotonic": time.monotonic(),
+        }
     return payload
 
 
 @app.get("/api/v1/backtests/{backtest_id}")
 def get_backtest(backtest_id: str) -> dict:
+    _cleanup_result_storage()
     item = _backtests.get(backtest_id)
     if item is None:
         raise HTTPException(status_code=404, detail="Backtest was not found in this API session.")
-    return item
+    return item["payload"]
