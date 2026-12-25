@@ -67,6 +67,22 @@ def run_assist_simulation(
     if not bodies:
         return Result.empty(SOURCE, "No target bodies supplied.")
 
+    provenance = config.non_gravitational_provenance
+    if any(value != 0.0 for value in config.non_gravitational_parameters):
+        if provenance is None:
+            return Result(
+                Status.ERROR,
+                SOURCE,
+                "Non-gravitational parameters lack validated JPL SBDB provenance.",
+            )
+        targets = {body.designation.strip().casefold() for body in bodies}
+        if targets != {provenance.designation.casefold()}:
+            return Result(
+                Status.ERROR,
+                SOURCE,
+                "Object-specific non-gravitational parameters cannot be applied to a different target.",
+            )
+
     for body in bodies:
         if body.frame != FRAME:
             return Result(

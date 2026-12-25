@@ -6,13 +6,18 @@ calculation and data retrieval operation to the existing solar_radar package.
 from __future__ import annotations
 
 import importlib.metadata
+import json
 import math
 import os
 import platform
 import subprocess
+import sys
 import threading
 import time
 import uuid
+from collections import OrderedDict
+from dataclasses import asdict
+from math import ceil
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
@@ -21,6 +26,7 @@ import numpy as np
 from astropy.time import Time
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from solar_radar import backtesting, encounters, horizons, prediction, sbdb
@@ -32,6 +38,7 @@ from solar_radar.config import (
     DEFAULT_PERTURBERS,
     FRAME,
     INTEGRATORS,
+    NonGravitationalProvenance,
     PHYSICS_MODELS,
     SECONDS_PER_DAY,
     load_object_nongrav_parameters,
@@ -46,7 +53,9 @@ MAX_BACKTEST_CHECKPOINTS = 50
 MAX_HORIZON_DAYS = 36_525.0
 MAX_RETAINED_RESULTS = 64
 RESULT_TTL_SECONDS = 30 * 60
+MAX_RETAINED_RESULT_BYTES = 256 * 1024 * 1024
 MAX_CONCURRENT_EXPENSIVE_REQUESTS = 2
+MAX_RATE_LIMIT_CLIENTS = 4096
 
 app = FastAPI(title="Solar Radar API", version=API_VERSION)
 app.add_middleware(
@@ -64,8 +73,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-_predictions: dict[str, dict] = {}
-_backtests: dict[str, dict] = {}
+_predictions: OrderedDict[str, dict] = OrderedDict()
+_backtests: OrderedDict[str, dict] = OrderedDict()
+_retained_result_bytes = 0
 _result_lock = threading.Lock()
 _expensive_request_slots = threading.BoundedSemaphore(MAX_CONCURRENT_EXPENSIVE_REQUESTS)
 _request_timestamps: dict[str, list[float]] = {}
@@ -81,10 +91,31 @@ async def bounded_request_rate_limit(request, call_next):
     client = request.client.host if request.client else "unknown"
     now = time.monotonic()
     with _request_lock:
+        stale_clients = [
+            name
+            for name, values in _request_timestamps.items()
+            if not values or now - values[-1] >= RATE_LIMIT_WINDOW_SECONDS
+        ]
+        for name in stale_clients:
+            _request_timestamps.pop(name, None)
+        if client not in _request_timestamps and len(_request_timestamps) >= MAX_RATE_LIMIT_CLIENTS:
+            oldest_client = min(
+                _request_timestamps,
+                key=lambda name: _request_timestamps[name][-1],
+            )
+            _request_timestamps.pop(oldest_client, None)
         timestamps = _request_timestamps.setdefault(client, [])
         timestamps[:] = [value for value in timestamps if now - value < RATE_LIMIT_WINDOW_SECONDS]
         if len(timestamps) >= RATE_LIMIT_MAX_REQUESTS:
-            raise HTTPException(status_code=429, detail="Request rate limit exceeded. Retry shortly.")
+            retry_after = max(
+                1,
+                ceil(RATE_LIMIT_WINDOW_SECONDS - (now - timestamps[0])),
+            )
+            return JSONResponse(
+                status_code=429,
+                content={"detail": "Request rate limit exceeded. Retry shortly."},
+                headers={"Retry-After": str(retry_after)},
+            )
         timestamps.append(now)
     return await call_next(request)
 
@@ -110,6 +141,7 @@ class BacktestRequest(BaseModel):
     integrator: str = "ias15"
     physics_mode: Literal["newtonian", "gr_full"] = "newtonian"
     perturbers: list[str] = Field(default_factory=lambda: list(DEFAULT_PERTURBERS))
+    non_gravitational_parameters: tuple[float, float, float] | None = None
 
 
 def _utc_aware(value: datetime) -> datetime:
@@ -118,27 +150,101 @@ def _utc_aware(value: datetime) -> datetime:
     return value.astimezone(timezone.utc)
 
 
+def _record_memory_bytes(item: dict) -> int:
+    size = sys.getsizeof(item) + sys.getsizeof(item["payload_json"])
+    output = item.get("output")
+    if output is None:
+        return size
+    size += sys.getsizeof(output)
+    for name in ("target_trajectories", "perturber_trajectories"):
+        trajectories = getattr(output, name, None) or []
+        size += sys.getsizeof(trajectories)
+        for trajectory in trajectories:
+            size += sys.getsizeof(trajectory) + sys.getsizeof(trajectory.designation)
+            for attribute in ("times_jd_tdb", "positions_au", "velocities_au_per_day"):
+                array = getattr(trajectory, attribute)
+                size += sys.getsizeof(array) + int(array.nbytes)
+    return size
+
+
+def _drop_retained_result(collection: OrderedDict, key: str) -> None:
+    global _retained_result_bytes
+    item = collection.pop(key, None)
+    if item is not None:
+        _retained_result_bytes -= item["retained_bytes"]
+
+
+def _evict_oldest_result() -> None:
+    if not _predictions and not _backtests:
+        return
+    if not _backtests or (
+        _predictions
+        and next(iter(_predictions.values()))["_stored_at_monotonic"]
+        <= next(iter(_backtests.values()))["_stored_at_monotonic"]
+    ):
+        _drop_retained_result(_predictions, next(iter(_predictions)))
+    else:
+        _drop_retained_result(_backtests, next(iter(_backtests)))
+
+
+def _store_result(
+    collection: OrderedDict,
+    key: str,
+    payload: dict,
+    *,
+    output=None,
+) -> None:
+    global _retained_result_bytes
+    payload_json = json.dumps(payload, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    stored = {
+        "payload_json": payload_json,
+        "output": output,
+        "_stored_at_monotonic": time.monotonic(),
+    }
+    stored["retained_bytes"] = _record_memory_bytes(stored)
+    if stored["retained_bytes"] > MAX_RETAINED_RESULT_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=(
+                "This result exceeds the API's total retained-result memory budget "
+                "and cannot be retrieved later."
+            ),
+        )
+
+    _cleanup_result_storage()
+    with _result_lock:
+        while (
+            len(_predictions) + len(_backtests) >= MAX_RETAINED_RESULTS
+            or _retained_result_bytes + stored["retained_bytes"] > MAX_RETAINED_RESULT_BYTES
+        ):
+            _evict_oldest_result()
+        collection[key] = stored
+        _retained_result_bytes += stored["retained_bytes"]
+
+
 def _cleanup_result_storage() -> None:
+    global _retained_result_bytes
     now = time.monotonic()
     with _result_lock:
-        expired_predictions = [
-            key
-            for key, item in _predictions.items()
-            if now - item.get("_stored_at_monotonic", now) > RESULT_TTL_SECONDS
-        ]
-        expired_backtests = [
-            key
-            for key, item in _backtests.items()
-            if now - item.get("_stored_at_monotonic", now) > RESULT_TTL_SECONDS
-        ]
-        for key in expired_predictions:
-            _predictions.pop(key, None)
-        for key in expired_backtests:
-            _backtests.pop(key, None)
-        while len(_predictions) > MAX_RETAINED_RESULTS:
-            _predictions.pop(next(iter(_predictions)), None)
-        while len(_backtests) > MAX_RETAINED_RESULTS:
-            _backtests.pop(next(iter(_backtests)), None)
+        for collection in (_predictions, _backtests):
+            expired = [
+                key
+                for key, item in collection.items()
+                if now - item["_stored_at_monotonic"] > RESULT_TTL_SECONDS
+            ]
+            for key in expired:
+                _drop_retained_result(collection, key)
+        while (
+            len(_predictions) + len(_backtests) > MAX_RETAINED_RESULTS
+            or _retained_result_bytes > MAX_RETAINED_RESULT_BYTES
+        ):
+            _evict_oldest_result()
+
+
+def _retained_result(collection: OrderedDict, key: str) -> dict | None:
+    _cleanup_result_storage()
+    with _result_lock:
+        return collection.get(key)
 
 
 def _jd_tdb(value: datetime) -> float:
@@ -147,6 +253,46 @@ def _jd_tdb(value: datetime) -> float:
 
 def _jd_to_utc(value: float) -> str:
     return Time(float(value), format="jd", scale="tdb").utc.isot + "Z"
+
+
+def _nongrav_for_request(
+    designation: str,
+    engine: str,
+    explicitly_requested: tuple[float, float, float] | None,
+) -> tuple[tuple[float, float, float], dict, NonGravitationalProvenance | None]:
+    if engine == "rebound":
+        if explicitly_requested is not None and any(explicitly_requested):
+            raise HTTPException(
+                status_code=422,
+                detail="REBOUND does not implement non-gravitational forces.",
+            )
+        return (0.0, 0.0, 0.0), {
+            "available": False,
+            "active": False,
+            "reason": "REBOUND does not implement A1/A2/A3 non-gravitational forces.",
+        }, None
+
+    parameter_set, metadata = load_object_nongrav_parameters(designation)
+    if explicitly_requested is not None:
+        if parameter_set is None:
+            raise HTTPException(
+                status_code=422,
+                detail=metadata.get("reason", "No validated parameters are available for this object."),
+            )
+        if tuple(explicitly_requested) != parameter_set.values_au_day2:
+            raise HTTPException(
+                status_code=422,
+                detail="Only the validated object-specific JPL SBDB parameter set is accepted.",
+            )
+    if parameter_set is None:
+        return (0.0, 0.0, 0.0), {
+            **metadata,
+            "active": False,
+        }, None
+    return parameter_set.values_au_day2, {
+        **metadata,
+        "active": any(parameter_set.values_au_day2),
+    }, parameter_set
 
 
 def _xyz(values) -> dict[str, float]:
@@ -299,7 +445,21 @@ def _build_prediction_payload(designation: str, engine: str, config: SimulationC
             "planetary_positions_au": planetary,
         })
 
-    _, nongrav_provenance = load_object_nongrav_parameters(designation)
+    if config.non_gravitational_provenance is not None:
+        nongrav_provenance = {
+            **asdict(config.non_gravitational_provenance),
+            "active": any(config.non_gravitational_parameters),
+        }
+    elif engine == "rebound":
+        nongrav_provenance = {
+            "active": False,
+            "reason": "REBOUND does not implement A1/A2/A3 non-gravitational forces.",
+        }
+    else:
+        nongrav_provenance = {
+            "active": False,
+            "reason": "No validated object-specific non-gravitational parameters were loaded.",
+        }
     created = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     prediction_id = str(uuid.uuid4())
     display_frame = f"{target.frame}; display vectors translated to Sun-relative coordinates"
@@ -339,15 +499,7 @@ def _build_prediction_payload(designation: str, engine: str, config: SimulationC
         ],
         "is_demo": False,
     }
-    _cleanup_result_storage()
-    with _result_lock:
-        _predictions[prediction_id] = {
-            "payload": payload,
-            "output": output,
-            "config": config,
-            "target": target,
-            "_stored_at_monotonic": time.monotonic(),
-        }
+    _store_result(_predictions, prediction_id, payload, output=output)
     return payload
 
 
@@ -553,7 +705,9 @@ def resolve_object(designation: str = Query(min_length=1, max_length=128), epoch
 @app.get("/api/v1/predictions")
 def list_predictions() -> list[dict]:
     _cleanup_result_storage()
-    return [item["payload"] for item in reversed(list(_predictions.values()))]
+    with _result_lock:
+        retained = list(reversed(_predictions.values()))
+    return [json.loads(item["payload_json"]) for item in retained]
 
 
 @app.post("/api/v1/predictions")
@@ -575,19 +729,11 @@ def create_prediction(request: PredictionRequest) -> dict:
     if request.engine == "assist":
         chosen_perturbers = tuple(DEFAULT_PERTURBERS)
 
-    loaded_nongrav, nongrav_provenance = load_object_nongrav_parameters(designation)
-    if request.non_gravitational_parameters is not None:
-        if not loaded_nongrav:
-            raise HTTPException(
-                status_code=422,
-                detail=nongrav_provenance["reason"],
-            )
-        if tuple(request.non_gravitational_parameters) != loaded_nongrav:
-            raise HTTPException(
-                status_code=422,
-                detail="Only provenance-loaded object-specific non-gravitational parameters are accepted.",
-            )
-    nongrav_parameters = loaded_nongrav or (0.0, 0.0, 0.0)
+    nongrav_parameters, _, nongrav_provenance = _nongrav_for_request(
+        designation,
+        request.engine,
+        request.non_gravitational_parameters,
+    )
 
     try:
         config = SimulationConfig(
@@ -598,6 +744,7 @@ def create_prediction(request: PredictionRequest) -> dict:
             physics_model=request.physics_mode,
             engine=request.engine,
             non_gravitational_parameters=nongrav_parameters,
+            non_gravitational_provenance=nongrav_provenance,
         )
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -615,19 +762,18 @@ def create_prediction(request: PredictionRequest) -> dict:
 
 @app.get("/api/v1/predictions/{prediction_id}")
 def get_prediction(prediction_id: str) -> dict:
-    _cleanup_result_storage()
-    item = _predictions.get(prediction_id)
+    item = _retained_result(_predictions, prediction_id)
     if item is None:
         raise HTTPException(status_code=404, detail="Prediction was not found in this API session.")
-    return item["payload"]
+    return json.loads(item["payload_json"])
 
 
 @app.get("/api/v1/predictions/{prediction_id}/encounters")
 def get_prediction_encounters(prediction_id: str, threshold_au: float = Query(default=0.05, gt=0, le=5.0)) -> dict:
-    _cleanup_result_storage()
-    item = _predictions.get(prediction_id)
+    item = _retained_result(_predictions, prediction_id)
     if item is None:
         raise HTTPException(status_code=404, detail="Prediction was not found in this API session.")
+    payload = json.loads(item["payload_json"])
     output = item["output"]
     if not output.target_trajectories:
         raise HTTPException(status_code=502, detail="Prediction has no target trajectory.")
@@ -652,7 +798,7 @@ def get_prediction_encounters(prediction_id: str, threshold_au: float = Query(de
     target = output.target_trajectories[0]
     start_jd = float(target.times_jd_tdb[0])
     end_jd = float(target.times_jd_tdb[-1])
-    cad = fetch_close_approach_reference(item["payload"]["designation"], start_jd, end_jd, dist_max_au=threshold_au)
+    cad = fetch_close_approach_reference(payload["designation"], start_jd, end_jd, dist_max_au=threshold_au)
     cad_rows = []
     cad_available = cad.status.value in {"ok", "empty"}
     if cad.ok:
@@ -671,8 +817,8 @@ def get_prediction_encounters(prediction_id: str, threshold_au: float = Query(de
             })
     return {
         "prediction_id": prediction_id,
-        "designation": item["payload"]["designation"],
-        "engine": item["payload"]["engine"],
+        "designation": payload["designation"],
+        "engine": payload["engine"],
         "local_encounters": local_rows,
         "jpl_cad_reference_encounters": cad_rows,
         "cad_available": cad_available,
@@ -684,11 +830,11 @@ def get_prediction_encounters(prediction_id: str, threshold_au: float = Query(de
 
 @app.get("/api/v1/predictions/{prediction_id}/uncertainty")
 def get_prediction_uncertainty(prediction_id: str) -> dict:
-    _cleanup_result_storage()
-    item = _predictions.get(prediction_id)
+    item = _retained_result(_predictions, prediction_id)
     if item is None:
         raise HTTPException(status_code=404, detail="Prediction was not found in this API session.")
-    designation = item["payload"]["designation"]
+    payload = json.loads(item["payload_json"])
+    designation = payload["designation"]
     covariance = sbdb.get_orbital_covariance(designation)
     source = "JPL SBDB" if covariance.ok else None
     epoch = _jd_to_utc(covariance.data.epoch_jd_tdb) if covariance.ok else None
@@ -700,7 +846,7 @@ def get_prediction_uncertainty(prediction_id: str) -> dict:
         "unavailable_reason": reason,
         "covariance_source": source,
         "covariance_epoch_utc": epoch,
-        "coordinate_frame": item["payload"]["coordinate_frame"],
+        "coordinate_frame": payload["coordinate_frame"],
         "principal_axes": [],
         "propagation_series": [],
         "monte_carlo": None,
@@ -712,7 +858,9 @@ def get_prediction_uncertainty(prediction_id: str) -> dict:
 @app.get("/api/v1/backtests")
 def list_backtests() -> list[dict]:
     _cleanup_result_storage()
-    return [item["payload"] for item in reversed(list(_backtests.values()))]
+    with _result_lock:
+        retained = list(reversed(_backtests.values()))
+    return [json.loads(item["payload_json"]) for item in retained]
 
 
 @app.post("/api/v1/backtests")
@@ -751,6 +899,11 @@ def create_backtest(request: BacktestRequest) -> dict:
     if request.engine == "assist":
         perturbers = tuple(DEFAULT_PERTURBERS)
     output_step = max(0.01, min(0.25, float(request.checkpoint_step_days) / 4.0))
+    nongrav_parameters, nongrav_metadata, nongrav_provenance = _nongrav_for_request(
+        designation,
+        request.engine,
+        request.non_gravitational_parameters,
+    )
     try:
         config = SimulationConfig(
             integrator=request.integrator,
@@ -759,6 +912,8 @@ def create_backtest(request: BacktestRequest) -> dict:
             perturbers=perturbers,
             physics_model=request.physics_mode,
             engine=request.engine,
+            non_gravitational_parameters=nongrav_parameters,
+            non_gravitational_provenance=nongrav_provenance,
         )
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -802,6 +957,17 @@ def create_backtest(request: BacktestRequest) -> dict:
             "horizon_days": float(request.horizon_days),
             "checkpoint_step_days": float(request.checkpoint_step_days),
             "start_epoch_utc": _utc_aware(request.start_epoch_utc).isoformat().replace("+00:00", "Z"),
+            "non_gravitational_parameters": {
+                "A1": config.non_gravitational_parameters[0],
+                "A2": config.non_gravitational_parameters[1],
+                "A3": config.non_gravitational_parameters[2],
+                "units": "AU/day^2",
+                "provenance": (
+                    asdict(config.non_gravitational_provenance)
+                    if config.non_gravitational_provenance is not None
+                    else nongrav_metadata
+                ),
+            },
         },
         "coordinate_frame": FRAME,
         "origin": "Solar System barycentre",
@@ -819,19 +985,13 @@ def create_backtest(request: BacktestRequest) -> dict:
         "warnings": ["These are comparisons against JPL Horizons ephemeris states, not independent observations or proof of real-world forecast accuracy."],
         "is_demo": False,
     }
-    _cleanup_result_storage()
-    with _result_lock:
-        _backtests[backtest_id] = {
-            "payload": payload,
-            "_stored_at_monotonic": time.monotonic(),
-        }
+    _store_result(_backtests, backtest_id, payload)
     return payload
 
 
 @app.get("/api/v1/backtests/{backtest_id}")
 def get_backtest(backtest_id: str) -> dict:
-    _cleanup_result_storage()
-    item = _backtests.get(backtest_id)
+    item = _retained_result(_backtests, backtest_id)
     if item is None:
         raise HTTPException(status_code=404, detail="Backtest was not found in this API session.")
-    return item["payload"]
+    return json.loads(item["payload_json"])

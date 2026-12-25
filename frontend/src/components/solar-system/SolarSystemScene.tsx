@@ -27,6 +27,7 @@ export interface ExplorerSceneState {
   prediction: PredictionResult | null;
   planetarySnapshot?: Record<string, Vector3AU> | null;
   referenceSpecs: ReferenceOrbitSpec[];
+  referenceEpochJdTdb: number;
   timelineProgress: number;
   showOrbits: boolean;
   showPlanets: boolean;
@@ -114,6 +115,7 @@ export function SolarSystemScene({
   prediction,
   planetarySnapshot = null,
   referenceSpecs,
+  referenceEpochJdTdb,
   timelineProgress,
   showOrbits,
   showPlanets,
@@ -328,7 +330,7 @@ export function SolarSystemScene({
 
       {/* Visual reference orbit guides */}
       {showOrbits &&
-        referenceSpecs.map((spec) => <ReferenceOrbitLine key={spec.key} spec={spec} />)}
+        referenceSpecs.map((spec) => <ReferenceOrbitLine key={spec.key} spec={spec} epochJdTdb={referenceEpochJdTdb} />)}
 
       {/* Ephemeris-derived planetary positions */}
       {showPlanets &&

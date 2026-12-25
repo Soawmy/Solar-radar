@@ -21,6 +21,7 @@ from solar_radar.config import (
     DEFAULT_PHYSICS_MODEL,
     DEFAULT_PERTURBERS,
     INTEGRATORS,
+    NonGravitationalProvenance,
     PHYSICS_MODELS,
 )
 
@@ -104,6 +105,7 @@ class SimulationConfig:
     physics_model: str = DEFAULT_PHYSICS_MODEL
     engine: str = DEFAULT_ENGINE
     non_gravitational_parameters: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    non_gravitational_provenance: NonGravitationalProvenance | None = None
 
     def __post_init__(self) -> None:
         if self.engine not in {"rebound", "assist"}:
@@ -128,6 +130,33 @@ class SimulationConfig:
             )
 
         object.__setattr__(self, "non_gravitational_parameters", parameters)
+        nonzero_nongrav = any(value != 0.0 for value in parameters)
+        provenance = self.non_gravitational_provenance
+        if nonzero_nongrav and self.engine != "assist":
+            raise ValueError(
+                "REBOUND does not implement non-gravitational forces; "
+                "non-zero A1/A2/A3 parameters are unsupported."
+            )
+        if nonzero_nongrav and provenance is None:
+            raise ValueError(
+                "Non-zero A1/A2/A3 parameters require validated object-specific provenance."
+            )
+        if provenance is not None:
+            if self.engine != "assist":
+                raise ValueError(
+                    "JPL SBDB non-gravitational parameters are supported only by ASSIST."
+                )
+            if (
+                provenance.designation.casefold() not in {"99942", "apophis"}
+                or provenance.units != "AU/day^2"
+                or provenance.source != "JPL SBDB orbit.model_pars"
+                or len(provenance.values_au_day2) != 3
+                or not math.isfinite(provenance.epoch_jd_tdb)
+                or tuple(provenance.values_au_day2) != parameters
+            ):
+                raise ValueError(
+                    "Non-gravitational parameter provenance does not match the configured values."
+                )
 
         if self.integrator not in INTEGRATORS:
             raise ValueError(

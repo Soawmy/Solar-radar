@@ -64,8 +64,8 @@ export function SolarRadarWorkspace() {
   const [selectedBodyId, setSelectedBodyId] = useState<string | null>(null);
   const [planetarySnapshot, setPlanetarySnapshot] = useState<Record<string, Vector3AU> | null>(null);
   const [sceneMetadata, setSceneMetadata] = useState<SceneEphemeris | null>(null);
-  const [prediction, setPrediction] = useState<PredictionResult | null>(null);
-  const [resolvedObject, setResolvedObject] = useState<ResolvedObject | null>(null);
+  const [predictionRecord, setPredictionRecord] = useState<{ value: PredictionResult; fingerprint: string } | null>(null);
+  const [resolvedObjectRecord, setResolvedObjectRecord] = useState<{ value: ResolvedObject; key: string } | null>(null);
   const [health, setHealth] = useState<SystemHealth | null>(null);
   const [systemStatus, setSystemStatus] = useState<SystemStatus | null>(null);
   const [connectionError, setConnectionError] = useState<string | null>(null);
@@ -83,16 +83,48 @@ export function SolarRadarWorkspace() {
   const [showGrid, setShowGrid] = useState(false);
   const [planetScaleMode, setPlanetScaleMode] = useState<'exaggerated' | 'compact'>('exaggerated');
   const [cameraPresetRequest, setCameraPresetRequest] = useState<{ preset: CameraPreset; nonce: number } | null>(null);
-  const [encountersResult, setEncountersResult] = useState<EncountersResponse | null>(null);
+  const [encountersRecord, setEncountersRecord] = useState<{ value: EncountersResponse; fingerprint: string } | null>(null);
   const [isLoadingEncounters, setIsLoadingEncounters] = useState(false);
-  const [backtestResult, setBacktestResult] = useState<BacktestResult | null>(null);
+  const [backtestRecord, setBacktestRecord] = useState<{ value: BacktestResult; fingerprint: string } | null>(null);
   const [checkpointStepDays, setCheckpointStepDays] = useState(7);
   const [isRunningBacktest, setIsRunningBacktest] = useState(false);
-  const [uncertaintyResult, setUncertaintyResult] = useState<UncertaintyResponse | null>(null);
+  const [uncertaintyRecord, setUncertaintyRecord] = useState<{ value: UncertaintyResponse; fingerprint: string } | null>(null);
   const [isLoadingUncertainty, setIsLoadingUncertainty] = useState(false);
   const [utcNow, setUtcNow] = useState(() => new Date().toISOString().slice(11, 19));
   const [focusBodyId, setFocusBodyId] = useState<string | null>(null);
   const playbackRef = useRef<number | null>(null);
+  const resolutionKey = JSON.stringify([targetInput.trim().toLocaleLowerCase(), epochInput]);
+  const resolutionKeyRef = useRef(resolutionKey);
+  const predictionFingerprint = JSON.stringify([
+    targetInput.trim().toLocaleLowerCase(),
+    epochInput,
+    engine,
+    horizonDays,
+    stepDays,
+    physicsMode,
+    [...perturbers].sort(),
+  ]);
+  const predictionFingerprintRef = useRef(predictionFingerprint);
+  const backtestFingerprint = JSON.stringify([predictionFingerprint, checkpointStepDays]);
+  const backtestFingerprintRef = useRef(backtestFingerprint);
+  resolutionKeyRef.current = resolutionKey;
+  predictionFingerprintRef.current = predictionFingerprint;
+  backtestFingerprintRef.current = backtestFingerprint;
+  const prediction = predictionRecord?.fingerprint === predictionFingerprint
+    ? predictionRecord.value
+    : null;
+  const resolvedObject = resolvedObjectRecord?.key === resolutionKey
+    ? resolvedObjectRecord.value
+    : null;
+  const backtestResult = backtestRecord?.fingerprint === backtestFingerprint
+    ? backtestRecord.value
+    : null;
+  const encountersResult = encountersRecord?.fingerprint === predictionFingerprint
+    ? encountersRecord.value
+    : null;
+  const uncertaintyResult = uncertaintyRecord?.fingerprint === predictionFingerprint
+    ? uncertaintyRecord.value
+    : null;
 
   const interpolated = useMemo(
     () => prediction ? interpolateTrajectorySamples(prediction.samples, timelineProgress) : null,
@@ -155,18 +187,21 @@ export function SolarRadarWorkspace() {
   }, [prediction?.prediction_id]);
 
   useEffect(() => {
-    setEncountersResult(null);
-    setUncertaintyResult(null);
+    setEncountersRecord(null);
+    setUncertaintyRecord(null);
   }, [prediction?.prediction_id]);
 
   useEffect(() => {
-    setPrediction(null);
-    setBacktestResult(null);
-    setEncountersResult(null);
-    setUncertaintyResult(null);
-    setResolvedObject(null);
+    setPredictionRecord(null);
+    setBacktestRecord(null);
+    setEncountersRecord(null);
+    setUncertaintyRecord(null);
     setSelectedBodyId(null);
   }, [targetInput, epochInput, engine, horizonDays, stepDays, physicsMode, perturbers]);
+
+  useEffect(() => {
+    setBacktestRecord(null);
+  }, [checkpointStepDays]);
 
   useEffect(() => {
     if (!isPlaying || !prediction || prediction.samples.length < 2) return;
@@ -196,15 +231,21 @@ export function SolarRadarWorkspace() {
       setErrorMessage('Enter a known object designation first.');
       return;
     }
+    const requestedKey = resolutionKey;
     setIsResolving(true);
     setErrorMessage(null);
     try {
       const result = await solarRadarApi.resolveObject(clean, utcInputToIso(epochInput));
-      setResolvedObject(result);
+      if (resolutionKeyRef.current !== requestedKey) return;
+      const canonicalKey = JSON.stringify([result.designation.trim().toLocaleLowerCase(), epochInput]);
+      resolutionKeyRef.current = canonicalKey;
+      setResolvedObjectRecord({ value: result, key: canonicalKey });
       setTargetInput(result.designation);
     } catch (error) {
-      setResolvedObject(null);
-      setErrorMessage(error instanceof Error ? error.message : 'Object could not be resolved.');
+      if (resolutionKeyRef.current === requestedKey) {
+        setResolvedObjectRecord(null);
+        setErrorMessage(error instanceof Error ? error.message : 'Object could not be resolved.');
+      }
     } finally {
       setIsResolving(false);
     }
@@ -221,11 +262,12 @@ export function SolarRadarWorkspace() {
       setErrorMessage('The Sun must remain selected as a REBOUND gravitational perturber.');
       return;
     }
+    const requestedFingerprint = predictionFingerprint;
     setIsPredicting(true);
     setErrorMessage(null);
-    setEncountersResult(null);
-    setBacktestResult(null);
-    setUncertaintyResult(null);
+    setEncountersRecord(null);
+    setBacktestRecord(null);
+    setUncertaintyRecord(null);
     setSelectedBodyId(null);
     try {
       const result = await solarRadarApi.createPrediction({
@@ -249,14 +291,16 @@ export function SolarRadarWorkspace() {
       if (!firstPoint || !lastPoint || ![firstPoint.x, firstPoint.y, firstPoint.z, lastPoint.x, lastPoint.y, lastPoint.z].every(Number.isFinite)) {
         throw new Error('The backend trajectory contains invalid position values.');
       }
-      setPrediction(result);
-      setResolvedObject((current) => current?.designation === result.designation ? current : null);
+      if (predictionFingerprintRef.current !== requestedFingerprint) return;
+      setPredictionRecord({ value: result, fingerprint: requestedFingerprint });
       setSelectedBodyId('Target');
       setShowTrajectory(true);
       setSection('tracking');
       setTimelineProgress(0);
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : 'Prediction failed.');
+      if (predictionFingerprintRef.current === requestedFingerprint) {
+        setErrorMessage(error instanceof Error ? error.message : 'Prediction failed.');
+      }
     } finally {
       setIsPredicting(false);
     }
@@ -267,10 +311,15 @@ export function SolarRadarWorkspace() {
       setErrorMessage('Generate a prediction before calculating local close approaches.');
       return;
     }
+    const requestedFingerprint = predictionFingerprint;
+    const requestedPredictionId = prediction.prediction_id;
     setIsLoadingEncounters(true);
     setErrorMessage(null);
     try {
-      setEncountersResult(await solarRadarApi.predictionEncounters(prediction.prediction_id));
+      const result = await solarRadarApi.predictionEncounters(requestedPredictionId);
+      if (predictionFingerprintRef.current === requestedFingerprint) {
+        setEncountersRecord({ value: result, fingerprint: requestedFingerprint });
+      }
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : 'Encounter calculation failed.');
     } finally {
@@ -283,8 +332,10 @@ export function SolarRadarWorkspace() {
       setErrorMessage('Enter a target designation first.');
       return;
     }
+    const requestedFingerprint = backtestFingerprint;
     setIsRunningBacktest(true);
     setErrorMessage(null);
+    setBacktestRecord(null);
     try {
       const result = await solarRadarApi.createBacktest({
         designation: targetInput.trim(),
@@ -296,9 +347,12 @@ export function SolarRadarWorkspace() {
         physics_mode: physicsMode,
         perturbers: engine === 'rebound' ? perturbers : PERTURBERS,
       });
-      setBacktestResult(result);
+      if (backtestFingerprintRef.current !== requestedFingerprint) return;
+      setBacktestRecord({ value: result, fingerprint: requestedFingerprint });
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : 'Backtest failed.');
+      if (backtestFingerprintRef.current === requestedFingerprint) {
+        setErrorMessage(error instanceof Error ? error.message : 'Backtest failed.');
+      }
     } finally {
       setIsRunningBacktest(false);
     }
@@ -309,10 +363,15 @@ export function SolarRadarWorkspace() {
       setErrorMessage('Generate a prediction first.');
       return;
     }
+    const requestedFingerprint = predictionFingerprint;
+    const requestedPredictionId = prediction.prediction_id;
     setIsLoadingUncertainty(true);
     setErrorMessage(null);
     try {
-      setUncertaintyResult(await solarRadarApi.predictionUncertainty(prediction.prediction_id));
+      const result = await solarRadarApi.predictionUncertainty(requestedPredictionId);
+      if (predictionFingerprintRef.current === requestedFingerprint) {
+        setUncertaintyRecord({ value: result, fingerprint: requestedFingerprint });
+      }
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : 'Uncertainty lookup failed.');
     } finally {
@@ -435,6 +494,9 @@ export function SolarRadarWorkspace() {
             {isPredicting ? <><LoaderCircle size={14} className="spin" /> Running</> : <><Target size={13} /> Predict</>}
           </button>
         </div>
+        {resolvedObject && <span className="target-chip" data-testid="resolved-object" title={resolvedObject.source}>
+          Resolved · {resolvedObject.full_name || resolvedObject.designation}
+        </span>}
         <div className="top-right">
           <span className="target-chip"><span className="live-dot" />{prediction?.designation ?? resolvedObject?.designation ?? (targetInput.trim() || 'No target')}</span>
           <span className="utc-clock">UTC {utcNow}</span>
@@ -559,6 +621,11 @@ export function SolarRadarWorkspace() {
               prediction={prediction}
               planetarySnapshot={planetarySnapshot}
               referenceSpecs={PLANET_REFERENCE_SPECS}
+              referenceEpochJdTdb={
+                prediction?.samples[0]?.jd_tdb
+                ?? sceneMetadata?.epoch_jd_tdb
+                ?? 2451545
+              }
               timelineProgress={timelineProgress}
               showOrbits={showOrbits}
               showPlanets={showPlanets}
@@ -596,6 +663,14 @@ export function SolarRadarWorkspace() {
                 <div><span>FORECAST</span><strong>{prediction.configuration?.horizon_days?.toFixed(0) ?? '—'} days</strong></div>
                 <div><span>DATA SOURCE</span><strong>{prediction.data_source}</strong></div>
               </div>
+              {prediction.configuration?.non_gravitational_parameters && <div className="inspector-row">
+                <span>Non-gravitational model</span>
+                <strong>
+                  {prediction.configuration.non_gravitational_parameters.provenance.active
+                    ? `ASSIST A1/A2/A3 · ${prediction.configuration.non_gravitational_parameters.provenance.source} · solution ${prediction.configuration.non_gravitational_parameters.provenance.solution_date}`
+                    : prediction.configuration.non_gravitational_parameters.provenance.reason ?? 'Inactive'}
+                </strong>
+              </div>}
               {prediction.samples.length > 1 && <>
                 <div className="prediction-summary-heading">FORECAST END</div>
                 <div className="prediction-endpoint-grid">

@@ -29,6 +29,21 @@ export interface SimulationConfigSummary {
   horizon_days: number;
   output_step_days: number;
   epoch_utc: string;
+  non_gravitational_parameters?: {
+    A1: number;
+    A2: number;
+    A3: number;
+    units: string;
+    provenance: {
+      active?: boolean;
+      designation?: string;
+      epoch_jd_tdb?: number;
+      source?: string;
+      solution_date?: string;
+      a3_applicability?: string;
+      reason?: string;
+    };
+  };
 }
 
 export interface PredictionResult {

@@ -84,6 +84,12 @@ def run_simulation(
     if not bodies:
         return Result.empty(SOURCE, "No target bodies supplied.")
 
+    if any(value != 0.0 for value in config.non_gravitational_parameters):
+        return _error(
+            "REBOUND does not implement non-gravitational forces; "
+            "non-zero A1/A2/A3 parameters are unsupported."
+        )
+
     if not perturbers:
         return _error("No gravitational perturbers supplied. The Sun is required.")
 

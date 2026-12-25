@@ -135,37 +135,22 @@ export function interpolateTrajectorySamples(
 export function buildReferenceOrbitPoints(
   spec: ReferenceOrbitSpec,
   segments: number = 128,
-  unitsPerAu: number = SCENE_UNITS_PER_AU
-): Array<[number, number, number]> {
+  unitsPerAu: number = SCENE_UNITS_PER_AU,
+  epochJdTdb: number = 2451545.0,
+): Array<[number, number, number]> | null {
+  const elements = planetaryElementsAtEpoch(spec, epochJdTdb);
+  if (!elements) return null;
   const pts: Array<[number, number, number]> = [];
-  const a = spec.semi_major_axis_au;
-  const e = spec.eccentricity;
-  const incRad = (spec.inclination_deg * Math.PI) / 180;
-  const nodeRad = ((spec.longitude_ascending_node_deg ?? 0) * Math.PI) / 180;
-  const periRad = ((spec.argument_perihelion_deg ?? 0) * Math.PI) / 180;
-  const cosNode = Math.cos(nodeRad);
-  const sinNode = Math.sin(nodeRad);
-  const cosPeri = Math.cos(periRad);
-  const sinPeri = Math.sin(periRad);
-  const cosI = Math.cos(incRad);
-  const sinI = Math.sin(incRad);
-  const rotateX = cosNode * cosPeri - sinNode * sinPeri * cosI;
-  const rotateY = -cosNode * sinPeri - sinNode * cosPeri * cosI;
-  const rotateZ = sinPeri * sinI;
-  const secondX = sinNode * cosPeri + cosNode * sinPeri * cosI;
-  const secondY = -sinNode * sinPeri + cosNode * cosPeri * cosI;
-  const secondZ = cosPeri * sinI;
-  void unitsPerAu;
 
   for (let i = 0; i <= segments; i++) {
     const E = (i / segments) * Math.PI * 2;
-    const xOrb = a * (Math.cos(E) - e);
-    const yOrb = a * Math.sqrt(1 - e * e) * Math.sin(E);
-    const ecliptic: Vector3AU = {
-      x: rotateX * xOrb + rotateY * yOrb,
-      y: secondX * xOrb + secondY * yOrb,
-      z: rotateZ * xOrb + secondZ * yOrb,
-    };
+    const ecliptic = rotateOrbitalPlaneToEcliptic(
+      elements,
+      elements.semi_major_axis_au * (Math.cos(E) - elements.eccentricity),
+      elements.semi_major_axis_au
+        * Math.sqrt(1 - elements.eccentricity ** 2)
+        * Math.sin(E),
+    );
     pts.push(eclipticToThreePosition(ecliptic, unitsPerAu));
   }
   return pts;
@@ -173,31 +158,103 @@ export function buildReferenceOrbitPoints(
 
 export function buildReferenceOrbitPositionAtEpoch(
   spec: ReferenceOrbitSpec,
-): Vector3AU {
-  const a = spec.semi_major_axis_au;
-  const e = spec.eccentricity;
-  const Mdeg = spec.mean_anomaly_deg ?? 0;
-  const M = ((Mdeg * Math.PI) / 180) % (Math.PI * 2);
-  let E = M;
-  for (let iteration = 0; iteration < 12; iteration += 1) {
-    E -= (E - e * Math.sin(E) - M) / (1 - e * Math.cos(E));
+  epochJdTdb: number = 2451545.0,
+): Vector3AU | null {
+  const elements = planetaryElementsAtEpoch(spec, epochJdTdb);
+  if (!elements) return null;
+  const meanAnomaly = elements.mean_anomaly_deg * Math.PI / 180;
+  const eccentricAnomaly = solveKeplerEquation(meanAnomaly, elements.eccentricity);
+  const xOrb = elements.semi_major_axis_au
+    * (Math.cos(eccentricAnomaly) - elements.eccentricity);
+  const yOrb = elements.semi_major_axis_au
+    * Math.sqrt(1 - elements.eccentricity ** 2)
+    * Math.sin(eccentricAnomaly);
+  return rotateOrbitalPlaneToEcliptic(elements, xOrb, yOrb);
+}
+
+interface EpochElements {
+  semi_major_axis_au: number;
+  eccentricity: number;
+  inclination_deg: number;
+  argument_perihelion_deg: number;
+  longitude_ascending_node_deg: number;
+  mean_anomaly_deg: number;
+}
+
+const DEGREES_TO_RADIANS = Math.PI / 180;
+
+export function planetaryElementsAtEpoch(
+  spec: ReferenceOrbitSpec,
+  epochJdTdb: number,
+): EpochElements | null {
+  const T = (epochJdTdb - 2451545.0) / 36525.0;
+  if (!Number.isFinite(T) || T < -50 || T > 10) return null;
+
+  const jpl = spec.jpl_elements;
+  const a = spec.semi_major_axis_au
+    + jpl.semi_major_axis_rate_au_per_century * T;
+  const e = spec.eccentricity + jpl.eccentricity_rate_per_century * T;
+  const inclination = spec.inclination_deg
+    + jpl.inclination_rate_deg_per_century * T;
+  const longitudePerihelion = jpl.longitude_perihelion_deg
+    + jpl.longitude_perihelion_rate_deg_per_century * T;
+  const node = jpl.longitude_ascending_node_deg
+    + jpl.longitude_ascending_node_rate_deg_per_century * T;
+  const meanLongitude = jpl.mean_longitude_deg
+    + jpl.mean_longitude_rate_deg_per_century * T;
+  let meanAnomaly = meanLongitude - longitudePerihelion;
+  const correction = jpl.mean_anomaly_correction;
+  if (correction) {
+    const fT = correction.f_deg_per_century * T * DEGREES_TO_RADIANS;
+    meanAnomaly += correction.b_deg * T ** 2
+      + correction.c_deg * Math.cos(fT)
+      + correction.s_deg * Math.sin(fT);
   }
-  const xOrb = a * (Math.cos(E) - e);
-  const yOrb = a * Math.sqrt(1 - e * e) * Math.sin(E);
-  const i = ((spec.inclination_deg * Math.PI) / 180);
-  const node = ((spec.longitude_ascending_node_deg ?? 0) * Math.PI) / 180;
-  const peri = ((spec.argument_perihelion_deg ?? 0) * Math.PI) / 180;
+  meanAnomaly = ((meanAnomaly + 180) % 360 + 360) % 360 - 180;
+  return {
+    semi_major_axis_au: a,
+    eccentricity: e,
+    inclination_deg: inclination,
+    argument_perihelion_deg: longitudePerihelion - node,
+    longitude_ascending_node_deg: node,
+    mean_anomaly_deg: meanAnomaly,
+  };
+}
+
+function solveKeplerEquation(meanAnomaly: number, eccentricity: number): number {
+  let eccentricAnomaly = meanAnomaly + eccentricity * Math.sin(meanAnomaly);
+  for (let iteration = 0; iteration < 100; iteration += 1) {
+    const deltaMean = meanAnomaly
+      - (eccentricAnomaly - eccentricity * Math.sin(eccentricAnomaly));
+    const deltaEccentric = deltaMean
+      / (1 - eccentricity * Math.cos(eccentricAnomaly));
+    eccentricAnomaly += deltaEccentric;
+    if (Math.abs(deltaEccentric) <= 1e-6 * DEGREES_TO_RADIANS) {
+      return eccentricAnomaly;
+    }
+  }
+  throw new Error(`Kepler equation did not converge for ${eccentricity}.`);
+}
+
+function rotateOrbitalPlaneToEcliptic(
+  elements: EpochElements,
+  xOrb: number,
+  yOrb: number,
+): Vector3AU {
+  const inclination = elements.inclination_deg * DEGREES_TO_RADIANS;
+  const node = elements.longitude_ascending_node_deg * DEGREES_TO_RADIANS;
+  const perihelion = elements.argument_perihelion_deg * DEGREES_TO_RADIANS;
+  const cosI = Math.cos(inclination);
+  const sinI = Math.sin(inclination);
   const cosNode = Math.cos(node);
   const sinNode = Math.sin(node);
-  const cosPeri = Math.cos(peri);
-  const sinPeri = Math.sin(peri);
-  const cosI = Math.cos(i);
-  const sinI = Math.sin(i);
+  const cosPeri = Math.cos(perihelion);
+  const sinPeri = Math.sin(perihelion);
   return {
-    x: (cosNode * cosPeri - sinNode * sinPeri * cosI) * xOrb
-      + (-cosNode * sinPeri - sinNode * cosPeri * cosI) * yOrb,
-    y: (sinNode * cosPeri + cosNode * sinPeri * cosI) * xOrb
-      + (-sinNode * sinPeri + cosNode * cosPeri * cosI) * yOrb,
-    z: (sinPeri * sinI) * xOrb + (cosPeri * sinI) * yOrb,
+    x: (cosPeri * cosNode - sinPeri * sinNode * cosI) * xOrb
+      + (-sinPeri * cosNode - cosPeri * sinNode * cosI) * yOrb,
+    y: (cosPeri * sinNode + sinPeri * cosNode * cosI) * xOrb
+      + (-sinPeri * sinNode + cosPeri * cosNode * cosI) * yOrb,
+    z: sinPeri * sinI * xOrb + cosPeri * sinI * yOrb,
   };
 }

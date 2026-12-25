@@ -363,10 +363,12 @@ with st.sidebar:
 
     normalized_designation = designation.strip().casefold()
     non_grav = (0.0, 0.0, 0.0)
+    non_grav_provenance = None
     if normalized_designation in {"99942", "apophis"} and engine == "assist":
         loaded_parameters, _ = load_object_nongrav_parameters(designation)
         if loaded_parameters is not None:
-            non_grav = loaded_parameters
+            non_grav = loaded_parameters.values_au_day2
+            non_grav_provenance = loaded_parameters
 
     config = SimulationConfig(
         integrator=integrator,
@@ -377,6 +379,7 @@ with st.sidebar:
         physics_model=physics_model,
         engine=engine,
         non_gravitational_parameters=non_grav,
+        non_gravitational_provenance=non_grav_provenance,
     )
     try:
         requested_prediction_samples = output_sample_count(
@@ -393,10 +396,18 @@ with st.sidebar:
             f"(limit {MAX_OUTPUT_SAMPLES:,})."
         )
     if normalized_designation in {"99942", "apophis"}:
-        if any(value != 0.0 for value in non_grav):
-            st.success("Apophis fitted A1/A2 parameters loaded from cached SBDB metadata.")
+        if non_grav_provenance is not None:
+            st.success(
+                "Apophis fitted A1/A2 loaded from "
+                f"{non_grav_provenance.source}, solution {non_grav_provenance.solution_date}; "
+                f"epoch JD TDB {non_grav_provenance.epoch_jd_tdb:.5f}, "
+                f"{non_grav_provenance.units}. {non_grav_provenance.a3_applicability}."
+            )
         else:
-            st.caption("Apophis non-gravitational parameters are zero unless a validated SBDB parameter cache is available.")
+            st.caption(
+                "No validated JPL SBDB non-gravitational model is active. "
+                "REBOUND does not implement A1/A2/A3."
+            )
 
     st.divider()
     st.markdown("<div class='sr-eyebrow'>Live data services</div>", unsafe_allow_html=True)

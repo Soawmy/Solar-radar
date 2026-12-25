@@ -11,6 +11,7 @@ interface SolarSystemCanvasProps {
   prediction: PredictionResult | null;
   planetarySnapshot?: Record<string, Vector3AU> | null;
   referenceSpecs: ReferenceOrbitSpec[];
+  referenceEpochJdTdb: number;
   timelineProgress: number;
   showOrbits: boolean;
   showPlanets: boolean;
@@ -29,6 +30,7 @@ export function SolarSystemCanvas({
   prediction,
   planetarySnapshot = null,
   referenceSpecs,
+  referenceEpochJdTdb,
   timelineProgress,
   showOrbits,
   showPlanets,
@@ -100,6 +102,7 @@ export function SolarSystemCanvas({
           prediction={prediction}
           planetarySnapshot={planetarySnapshot}
           referenceSpecs={referenceSpecs}
+          referenceEpochJdTdb={referenceEpochJdTdb}
           timelineProgress={timelineProgress}
           showOrbits={showOrbits}
           showPlanets={showPlanets}

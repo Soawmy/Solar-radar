@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import math
 from pathlib import Path
 
 
@@ -15,6 +16,17 @@ class Endpoint:
     url: str
     purpose: str
     verified: bool = False
+
+
+@dataclass(frozen=True)
+class NonGravitationalProvenance:
+    designation: str
+    epoch_jd_tdb: float
+    units: str
+    source: str
+    solution_date: str
+    a3_applicability: str
+    values_au_day2: tuple[float, float, float]
 
 
 ENDPOINTS: dict[str, Endpoint] = {
@@ -116,7 +128,7 @@ REBOUND_MASSES_MSUN = {
 
 def load_object_nongrav_parameters(
     designation: str,
-) -> tuple[tuple[float, float, float] | None, dict]:
+) -> tuple[NonGravitationalProvenance | None, dict]:
     """Load provenance-aware JPL SBDB non-gravitational parameters.
 
     Currently this supports only Apophis (99942) from the documented cache
@@ -146,15 +158,28 @@ def load_object_nongrav_parameters(
 
     try:
         payload = json.loads(cache.read_text())
+        cached_designation = str(payload.get("designation", "")).strip().casefold()
+        if cached_designation not in {"99942", "apophis"}:
+            return None, {
+                "available": False,
+                "reason": "Apophis cache designation does not match the supported object.",
+                "cache_path": str(cache),
+            }
+        covariance_labels = {
+            str(label).upper()
+            for label in payload.get("labels", [])
+            if isinstance(label, str)
+        }
+        if not {"A1", "A2"}.issubset(covariance_labels):
+            return None, {
+                "available": False,
+                "reason": "Apophis covariance labels do not establish the A1/A2 fitted parameters.",
+                "cache_path": str(cache),
+            }
         parameters = {
             str(item["name"]).upper(): item
             for item in payload.get("model_parameters", [])
             if isinstance(item, dict) and item.get("name")
-        }
-        units = {
-            name: str(parameters[name].get("units") or "")
-            for name in ("A1", "A2", "A3")
-            if name in parameters
         }
         if "A1" not in parameters or "A2" not in parameters:
             return None, {
@@ -162,30 +187,73 @@ def load_object_nongrav_parameters(
                 "reason": "Apophis cache lacks A1/A2 or has unsupported units.",
                 "cache_path": str(cache),
             }
+        for name in ("A1", "A2", "A3"):
+            if name not in parameters:
+                continue
+            parameter = parameters[name]
+            if parameter.get("value") is None:
+                return None, {
+                    "available": False,
+                    "reason": f"Apophis {name} model parameter has no value.",
+                    "cache_path": str(cache),
+                }
+            try:
+                value = float(parameter["value"])
+            except (TypeError, ValueError, OverflowError):
+                value = math.nan
+            if not math.isfinite(value):
+                return None, {
+                    "available": False,
+                    "reason": f"Apophis {name} model parameter is not finite.",
+                    "cache_path": str(cache),
+                }
+            if str(parameter.get("units") or "") != "au/d^2":
+                return None, {
+                    "available": False,
+                    "reason": f"Apophis {name} model parameter units are unsupported.",
+                    "cache_path": str(cache),
+                }
+            if parameter.get("kind") not in {"EST", "SET"}:
+                return None, {
+                    "available": False,
+                    "reason": f"Apophis {name} model parameter provenance is unrecognized.",
+                    "cache_path": str(cache),
+                }
         a1 = float(parameters["A1"]["value"])
-        a2 = float(parameters["A2"]["value"]) if "A2" in parameters else 0.0
+        a2 = float(parameters["A2"]["value"])
         a3 = float(parameters["A3"]["value"]) if "A3" in parameters else 0.0
-        if units.get("A1") != "au/d^2" or units.get("A3", "au/d^2") != "au/d^2":
-            return None, {
-                "available": False,
-                "reason": "Apophis cache parameter units are unsupported.",
-                "cache_path": str(cache),
-            }
         epoch = payload.get("covariance_epoch_jd_tdb")
-        if epoch is None:
+        solution_date = str(payload.get("solution_date") or "").strip()
+        if epoch is None or not math.isfinite(float(epoch)) or not solution_date:
             return None, {
                 "available": False,
-                "reason": "Apophis cache has no parameter/covariance epoch.",
+                "reason": "Apophis cache has no valid parameter epoch or SBDB solution date.",
                 "cache_path": str(cache),
             }
-        return (a1, a2, a3), {
+        a3_applicability = (
+            f"{parameters['A3'].get('kind')} in SBDB model_pars"
+            if "A3" in parameters
+            else "A3 absent from the two-parameter SBDB solution; fixed at zero"
+        )
+        provenance = NonGravitationalProvenance(
+            designation="99942",
+            epoch_jd_tdb=float(epoch),
+            units="AU/day^2",
+            source="JPL SBDB orbit.model_pars",
+            solution_date=solution_date,
+            a3_applicability=a3_applicability,
+            values_au_day2=(a1, a2, a3),
+        )
+        return provenance, {
             "available": True,
-            "designation": "99942",
-            "epoch_jd_tdb": float(epoch),
+            "designation": provenance.designation,
+            "epoch_jd_tdb": provenance.epoch_jd_tdb,
             "time_scale": "TDB",
-            "units": "AU/day^2",
+            "units": provenance.units,
             "parameters": {"A1": a1, "A2": a2, "A3": a3},
-            "source": "JPL SBDB cached model_parameters",
+            "source": provenance.source,
+            "solution_date": provenance.solution_date,
+            "a3_applicability": provenance.a3_applicability,
             "cache_path": str(cache),
         }
     except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:

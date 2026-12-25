@@ -38,6 +38,26 @@ def test_health_endpoint():
     assert response.json()["status"] == "ok"
 
 
+def test_rate_limiter_returns_http_json_429_and_retry_header(monkeypatch):
+    monkeypatch.setattr(api, "RATE_LIMIT_MAX_REQUESTS", 2)
+    monkeypatch.setattr(api, "RATE_LIMIT_WINDOW_SECONDS", 60.0)
+    with api._request_lock:
+        api._request_timestamps.clear()
+
+    assert client.get("/api/v1/not-a-route").status_code == 404
+    assert client.get("/api/v1/not-a-route").status_code == 404
+    response = client.get("/api/v1/not-a-route")
+
+    assert response.status_code == 429
+    assert response.json() == {
+        "detail": "Request rate limit exceeded. Retry shortly."
+    }
+    assert int(response.headers["retry-after"]) >= 1
+
+    with api._request_lock:
+        api._request_timestamps.clear()
+
+
 def test_prediction_request_validation_rejects_small_output_step():
     response = client.post("/api/v1/predictions", json={
         "designation": "99942",

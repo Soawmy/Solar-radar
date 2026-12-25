@@ -2,3 +2,5 @@
 # Existing Solar Radar scientific dependencies remain in requirements.txt.
 fastapi>=0.115,<1
 uvicorn>=0.30,<1
+# Starlette's current TestClient requires httpx2 for the Python API tests.
+httpx2>=2,<3

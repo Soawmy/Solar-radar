@@ -72,10 +72,21 @@ export interface ReferenceOrbitSpec {
   visual_radius_scale: number;
   physical_radius_km: number;
   has_rings?: boolean;
-  longitude_ascending_node_deg?: number;
-  argument_perihelion_deg?: number;
-  mean_anomaly_deg?: number;
-  reference_epoch_utc?: string;
-  reference_frame?: string;
-  element_source?: string;
+  jpl_elements: {
+    semi_major_axis_rate_au_per_century: number;
+    eccentricity_rate_per_century: number;
+    inclination_rate_deg_per_century: number;
+    mean_longitude_deg: number;
+    mean_longitude_rate_deg_per_century: number;
+    longitude_perihelion_deg: number;
+    longitude_perihelion_rate_deg_per_century: number;
+    longitude_ascending_node_deg: number;
+    longitude_ascending_node_rate_deg_per_century: number;
+    mean_anomaly_correction?: {
+      b_deg: number;
+      c_deg: number;
+      s_deg: number;
+      f_deg_per_century: number;
+    };
+  };
 }

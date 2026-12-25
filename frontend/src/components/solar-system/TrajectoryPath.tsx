@@ -8,10 +8,17 @@ import {
   SCENE_UNITS_PER_AU,
 } from '../../utils/trajectoryMath';
 
-interface ReferenceOrbitLineProps { spec: ReferenceOrbitSpec; }
+interface ReferenceOrbitLineProps {
+  spec: ReferenceOrbitSpec;
+  epochJdTdb: number;
+}
 
-export function ReferenceOrbitLine({ spec }: ReferenceOrbitLineProps) {
-  const points = useMemo(() => buildReferenceOrbitPoints(spec, 192, SCENE_UNITS_PER_AU), [spec]);
+export function ReferenceOrbitLine({ spec, epochJdTdb }: ReferenceOrbitLineProps) {
+  const points = useMemo(
+    () => buildReferenceOrbitPoints(spec, 192, SCENE_UNITS_PER_AU, epochJdTdb),
+    [spec, epochJdTdb],
+  );
+  if (!points) return null;
   return <Line points={points} color="#33485c" lineWidth={1} transparent opacity={0.38} dashed dashSize={1.2} gapSize={0.7} />;
 }
 

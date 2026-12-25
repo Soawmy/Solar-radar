@@ -1,44 +1,61 @@
 import { describe, expect, it } from 'vitest';
-import type { ReferenceOrbitSpec } from '../types/astronomy';
-import { buildReferenceOrbitPoints, buildReferenceOrbitPositionAtEpoch } from './trajectoryMath';
+import { PLANET_REFERENCE_SPECS } from '../services/referenceOrbitSpecs';
+import {
+  buildReferenceOrbitPoints,
+  buildReferenceOrbitPositionAtEpoch,
+  planetaryElementsAtEpoch,
+} from './trajectoryMath';
 
-const inclinedOrbit: ReferenceOrbitSpec = {
-  key: 'Mars',
-  name: 'Mars',
-  semi_major_axis_au: 2,
-  eccentricity: 0.1,
-  inclination_deg: 30,
-  longitude_ascending_node_deg: 45,
-  argument_perihelion_deg: 20,
-  mean_anomaly_deg: 90,
-  reference_epoch_utc: '2000-01-01T12:00:00Z',
-  reference_frame: 'J2000 ecliptic',
-  color_hex: '#d96b43',
-  visual_radius_scale: 0.18,
-  physical_radius_km: 3389.5,
-};
+const mercury = PLANET_REFERENCE_SPECS.find((planet) => planet.key === 'Mercury')!;
+const venus = PLANET_REFERENCE_SPECS.find((planet) => planet.key === 'Venus')!;
+const saturn = PLANET_REFERENCE_SPECS.find((planet) => planet.key === 'Saturn')!;
 
-describe('reference orbital geometry', () => {
-  it('returns a closed elliptical ring', () => {
-    const points = buildReferenceOrbitPoints(inclinedOrbit, 256);
-    expect(points).toHaveLength(257);
-    expect(points[0][0]).toBeCloseTo(points[256][0], 8);
-    expect(points[0][1]).toBeCloseTo(points[256][1], 8);
-    expect(points[0][2]).toBeCloseTo(points[256][2], 8);
+describe('JPL planetary reference orbit geometry', () => {
+  it('converts JPL longitude elements to argument of perihelion and mean anomaly', () => {
+    const mercuryElements = planetaryElementsAtEpoch(mercury, 2451545);
+    const venusElements = planetaryElementsAtEpoch(venus, 2451545);
+    expect(mercuryElements?.argument_perihelion_deg).toBeCloseTo(29.11810076, 8);
+    expect(mercuryElements?.mean_anomaly_deg).toBeCloseTo(174.79394829, 8);
+    expect(venusElements?.argument_perihelion_deg).toBeCloseTo(55.09494217, 8);
+    expect(venusElements?.mean_anomaly_deg).toBeCloseTo(50.21215137, 8);
   });
 
-  it('applies inclination and ascending-node orientation', () => {
-    const position = buildReferenceOrbitPositionAtEpoch(inclinedOrbit);
-    expect(Number.isFinite(position.x)).toBe(true);
-    expect(Number.isFinite(position.y)).toBe(true);
-    expect(Number.isFinite(position.z)).toBe(true);
-  });
-
-  it('uses mean anomaly for the reference phase', () => {
-    const M0 = { ...inclinedOrbit, mean_anomaly_deg: 0 };
-    const M90 = { ...inclinedOrbit, mean_anomaly_deg: 90 };
-    expect(buildReferenceOrbitPositionAtEpoch(M0)).not.toEqual(
-      buildReferenceOrbitPositionAtEpoch(M90),
+  it('applies epoch rates and JPL periodic corrections to outer-planet mean anomaly', () => {
+    const saturnJ2000 = planetaryElementsAtEpoch(saturn, 2451545)!;
+    const saturnAtTPlusOneCentury = planetaryElementsAtEpoch(saturn, 2488070)!;
+    expect(saturnJ2000.mean_anomaly_deg).toBeCloseTo(-42.91999203, 7);
+    expect(saturnAtTPlusOneCentury.semi_major_axis_au).toBeCloseTo(
+      saturn.semi_major_axis_au - 0.00003065,
+      10,
     );
+    expect(saturnAtTPlusOneCentury.mean_anomaly_deg).not.toBeCloseTo(
+      saturnJ2000.mean_anomaly_deg,
+      4,
+    );
+  });
+
+  it('matches an independent JPL Horizons Mercury vector at J2000', () => {
+    const position = buildReferenceOrbitPositionAtEpoch(mercury, 2451545)!;
+    // Horizons geometric heliocentric ecliptic J2000 vector, 2000-01-01 TDB.
+    expect(position.x).toBeCloseTo(-0.1300936053754522, 4);
+    expect(position.y).toBeCloseTo(-0.4472876181353563, 4);
+    expect(position.z).toBeCloseTo(-0.02459830695805179, 4);
+  });
+
+  it('rotates the orbit into the inclined ecliptic plane and closes the reference ring', () => {
+    const mars = PLANET_REFERENCE_SPECS.find((planet) => planet.key === 'Mars')!;
+    const position = buildReferenceOrbitPositionAtEpoch(mars, 2451545)!;
+    expect(Math.abs(position.z)).toBeGreaterThan(0.001);
+
+    const points = buildReferenceOrbitPoints(mars, 256, undefined, 2451545)!;
+    expect(points).toHaveLength(257);
+    points[0].forEach((value, index) => {
+      expect(value).toBeCloseTo(points[256][index], 8);
+    });
+  });
+
+  it('does not draw JPL guide rings outside the published element validity interval', () => {
+    expect(planetaryElementsAtEpoch(mercury, 2451545 + 11 * 36525)).toBeNull();
+    expect(buildReferenceOrbitPoints(mercury, 64, undefined, 2451545 + 11 * 36525)).toBeNull();
   });
 });
